@@ -1,7 +1,19 @@
-from fastapi import APIRouter, Request, Response
+from typing import Annotated
+from urllib.parse import urlencode
+
+from fastapi import APIRouter, Query, Request, Response
+from starlette.responses import RedirectResponse
 
 from app.core.dependencies import Ctx
-from app.schemas.auth import TokenPair, WebCsrfResponse, WebSession, YandexLoginRequest
+from app.core.errors import BusinessError
+from app.schemas.auth import (
+    TokenPair,
+    WebCsrfResponse,
+    WebOAuthStart,
+    WebSession,
+    YandexLoginRequest,
+)
+from app.service.auth import digest
 from app.service.web_auth import LOGIN_TTL_SECONDS, BrowserCookies
 
 router = APIRouter()
@@ -73,6 +85,47 @@ async def login(
     set_session_cookies(response, result.pair)
     clear(response, LOGIN)
     return result.body
+
+
+@router.post("/auth/web/oauth/start", response_model=WebOAuthStart, operation_id="startWebOAuth")
+async def oauth_start(request: Request, response: Response, ctx: Ctx) -> WebOAuthStart:
+    result = await ctx.web.oauth_start(
+        browser_cookies(request),
+        request.headers.get("x-csrf-token"),
+        request.headers.get("origin"),
+        client_ip(request),
+    )
+    if result.login_cookie is not None:
+        set_cookie(response, LOGIN, result.login_cookie, "/", LOGIN_TTL_SECONDS)
+    return result.body
+
+
+@router.get("/auth/web/oauth/callback", operation_id="completeWebOAuth")
+async def oauth_callback(
+    request: Request,
+    ctx: Ctx,
+    state: Annotated[str | None, Query(max_length=128)] = None,
+    code: Annotated[str | None, Query(max_length=8192)] = None,
+    error: Annotated[str | None, Query(max_length=255)] = None,
+) -> Response:
+    params = {"attempt": digest(state) if state else ""}
+    result = None
+    try:
+        if any(len(request.query_params.getlist(key)) > 1 for key in ("state", "code", "error")):
+            raise BusinessError("OAUTH_STATE_INVALID", "Некорректный callback.", 400)
+        result = await ctx.web.oauth_callback(browser_cookies(request), state, code, error)
+        params["result"] = "success"
+    except BusinessError as exc:
+        params.update(result="error", code=exc.code)
+    response = RedirectResponse(
+        f"{ctx.web.settings.web_origin}/auth/yandex/complete?{urlencode(params)}",
+        status_code=303,
+        headers={"Referrer-Policy": "no-referrer"},
+    )
+    if result is not None:
+        set_session_cookies(response, result.pair)
+        clear(response, LOGIN)
+    return response
 
 
 @router.post("/auth/web/refresh", response_model=WebSession, operation_id="refreshWebSession")

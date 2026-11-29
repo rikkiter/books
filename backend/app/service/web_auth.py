@@ -1,10 +1,12 @@
 """Browser sessions, anonymous login contexts and session-bound CSRF protection."""
 
+import base64
 import hashlib
 import hmac
 import secrets
 from dataclasses import dataclass, field
 from datetime import timedelta
+from urllib.parse import urlencode
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,10 +14,10 @@ from app.core.config import Settings
 from app.core.errors import BusinessError
 from app.infrastructure.rate_limit import RateLimiter
 from app.infrastructure.yandex import YandexClient
-from app.models.auth import Session, User, WebLoginContext
+from app.models.auth import Session, User, WebLoginContext, WebOAuthAttempt
 from app.models.base import now
 from app.repository.auth import AuthRepository
-from app.schemas.auth import TokenPair, WebCsrfResponse, WebSession
+from app.schemas.auth import TokenPair, WebCsrfResponse, WebOAuthStart, WebSession
 from app.service.auth import AuthService, digest
 
 LOGIN_TTL_SECONDS = 600
@@ -92,6 +94,12 @@ class CsrfResult:
 class WebAuthResult:
     body: WebSession
     pair: TokenPair = field(repr=False)
+
+
+@dataclass
+class OAuthStartResult:
+    body: WebOAuthStart
+    login_cookie: str | None = field(default=None, repr=False)
 
 
 class WebAuthService:
@@ -211,14 +219,111 @@ class WebAuthService:
             # have consumed the anonymous context or revoked the previous session.
             context = await self.login_context(cookies, lock=True)
             self.security.verify(csrf, self.binding(context))
-            if isinstance(context, Session):
-                context.revoked_at = now()
-            else:
-                context.used_at = now()
-            user = await self.repo.find_or_create(provider_id, name)
-            session = Session(user_id=user.id, transport="web")
-            await self.repo.add(session)
-            return self.response(session, await self.auth.pair(session, user))
+            return await self.establish_session(context, provider_id, name)
+
+    async def establish_session(
+        self, context: Session | WebLoginContext, provider_id: str, name: str
+    ) -> WebAuthResult:
+        # Called inside the service's transaction, shared by SDK and PKCE login.
+        if isinstance(context, Session):
+            context.revoked_at = now()
+        else:
+            context.used_at = now()
+        user = await self.repo.find_or_create(provider_id, name)
+        session = Session(user_id=user.id, transport="web")
+        await self.repo.add(session)
+        return self.response(session, await self.auth.pair(session, user))
+
+    async def oauth_start(
+        self, cookies: BrowserCookies, csrf: str | None, origin: str | None, ip: str
+    ) -> OAuthStartResult:
+        self.security.origin(origin)
+        self.security.require_configured()
+        client_id = self.settings.yandex_web_client_id
+        if not client_id or client_id not in self.settings.yandex_client_ids:
+            raise BusinessError(
+                "IDENTITY_PROVIDER_UNAVAILABLE", "Резервный вход через Яндекс не настроен.", 503
+            )
+        async with self.db.begin():
+            context = await self.login_context(cookies)
+            self.security.verify(csrf, self.binding(context))
+        await self.limiter.check("yandex", ip, self.settings.rate_yandex)
+        state, verifier = secrets.token_urlsafe(48), secrets.token_urlsafe(64)
+        async with self.db.begin():
+            context = await self.login_context(cookies, lock=True)
+            self.security.verify(csrf, self.binding(context))
+            binding = self.binding(context)
+            login_cookie = None
+            if isinstance(context, WebLoginContext):
+                # Give the user a full ten minutes even if the form was open
+                # before clicking. Renew the same HttpOnly context cookie.
+                context.expires_at = now() + timedelta(seconds=LOGIN_TTL_SECONDS)
+                login_cookie = cookies.login
+            await self.repo.expire_oauth_attempts(binding)
+            await self.repo.add(
+                WebOAuthAttempt(
+                    digest=digest(state),
+                    binding=binding,
+                    verifier=verifier,
+                    client_id=client_id,
+                    expires_at=now() + timedelta(seconds=LOGIN_TTL_SECONDS),
+                )
+            )
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+        query = urlencode(
+            {
+                "response_type": "code",
+                "client_id": client_id,
+                "redirect_uri": f"{self.settings.web_origin}/api/v1/auth/web/oauth/callback",
+                "state": state,
+                "code_challenge": challenge.rstrip(b"=").decode(),
+                "code_challenge_method": "S256",
+            }
+        )
+        return OAuthStartResult(
+            WebOAuthStart(
+                authorization_url=f"https://oauth.yandex.ru/authorize?{query}",
+                attempt_id=digest(state),
+                expires_in=LOGIN_TTL_SECONDS,
+            ),
+            login_cookie,
+        )
+
+    async def oauth_callback(
+        self, cookies: BrowserCookies, state: str | None, code: str | None, error: str | None
+    ) -> WebAuthResult:
+        self.security.require_configured()
+        invalid = BusinessError(
+            "OAUTH_STATE_INVALID", "Попытка входа истекла или недействительна.", 400
+        )
+        if not state or not 32 <= len(state) <= 128:
+            raise invalid
+        # Consistent lock order: browser context, then OAuth attempt. Claim the
+        # code once before external I/O; a failed exchange requires a fresh start.
+        async with self.db.begin():
+            context = await self.login_context(cookies, lock=True)
+            attempt = await self.repo.oauth_attempt(digest(state))
+            if attempt is None or attempt.used_at or attempt.binding != self.binding(context):
+                raise invalid
+            attempt.used_at = now()
+            client_id, verifier = attempt.client_id, attempt.verifier
+            attempt.verifier = ""  # Erase the verifier once claimed, even on provider failure.
+        if error is not None:
+            raise BusinessError("OAUTH_ACCESS_DENIED", "Вход через Яндекс отменён.", 400)
+        if not code or len(code) > 8192:
+            raise BusinessError(
+                "INVALID_OAUTH_CODE", "Код входа отсутствует или недействителен.", 400
+            )
+        if client_id != self.settings.yandex_web_client_id:
+            raise invalid
+        provider_id, name = await self.auth.yandex.oauth_identity(code, verifier, client_id)
+        async with self.db.begin():
+            context = await self.login_context(cookies, lock=True)
+            attempt = await self.repo.oauth_attempt(digest(state))
+            # A fresh start, SDK login or logout during external I/O wins.
+            if attempt is None or attempt.binding != self.binding(context):
+                raise invalid
+            return await self.establish_session(context, provider_id, name)
 
     async def authenticate(
         self,

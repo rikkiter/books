@@ -1,10 +1,17 @@
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.auth import AccessToken, RefreshToken, Session, User, WebLoginContext
+from app.models.auth import (
+    AccessToken,
+    RefreshToken,
+    Session,
+    User,
+    WebLoginContext,
+    WebOAuthAttempt,
+)
 from app.models.base import Base, now
 
 
@@ -117,6 +124,21 @@ class AuthRepository:
     async def add(self, *records: Base) -> None:
         self.db.add_all(records)
         await self.db.flush()
+
+    async def oauth_attempt(self, digest: str) -> WebOAuthAttempt | None:
+        return await self.db.scalar(
+            select(WebOAuthAttempt)
+            .where(WebOAuthAttempt.digest == digest, WebOAuthAttempt.expires_at > now())
+            .execution_options(populate_existing=True)
+            .with_for_update()
+        )
+
+    async def expire_oauth_attempts(self, binding: str) -> None:
+        await self.db.execute(
+            update(WebOAuthAttempt)
+            .where(WebOAuthAttempt.binding == binding, WebOAuthAttempt.expires_at > now())
+            .values(expires_at=now())
+        )
 
     async def user(self, user_id: UUID) -> User:
         return await self.db.get(User, user_id)

@@ -7,6 +7,7 @@ import { AdminLayout, Layout } from './components/Layout'
 import { BookPage, CatalogPage, PointPage, PointsPage, ProfilePage } from './pages/Reader'
 import { BringPage } from './pages/Bring'
 import { TokenPage } from './pages/TokenPage'
+import { OAuthCompletePage } from './pages/OAuthCompletePage'
 import {
   AdminGuard,
   AdminBooks,
@@ -36,6 +37,8 @@ const client = new QueryClient({
 createRoot(document.getElementById('root')!).render(
   location.pathname === '/auth/yandex/token' ? (
     <TokenPage />
+  ) : location.pathname === '/auth/yandex/complete' ? (
+    <OAuthCompletePage />
   ) : (
     <QueryClientProvider client={client}>
       <BrowserRouter>

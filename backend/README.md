@@ -3,7 +3,8 @@
 Бесплатный букшеринг через партнерские точки. [Контракт OpenAPI](../docs/openapi.yaml)
 описывает каталог, изображения, сообщения, административную проверку и два транспорта
 авторизации: мобильные Bearer-токены и веб-сессии в HttpOnly-cookie.
-Веб получает OAuth-токен через официальный SDK Яндекса и вспомогательную страницу frontend.
+Веб использует SDK Яндекса либо резервный Authorization Code/PKCE без SDK.
+В резервном пути обмен кода и проверка профиля выполняются только на backend.
 
 React frontend находится в [`../frontend`](../frontend/README.md). Общий Compose
 собирает его через npm ci и обслуживает Caddy; `/api/v1/*`, `/health`, `/docs`,
@@ -44,7 +45,28 @@ MVP; он не является обещанием продолжающейся 
 
 ## Реальный вход и первый администратор
 
-Укажите в `.env` реальные зарегистрированные мобильные приложения:
+Для резервного веб-входа добавьте в OAuth-приложение Redirect URI
+`https://listai-dev.duckdns.org/api/v1/auth/web/oauth/callback` (для другого WEB_ORIGIN
+используйте соответствующий origin). Старый `/auth/yandex/token` сохраните для SDK.
+Client secret не требуется: применяется PKCE S256. В Compose серверный
+`YANDEX_WEB_CLIENT_ID` по умолчанию берётся из `VITE_YANDEX_CLIENT_ID`; этот ID должен
+входить в `YANDEX_CLIENT_IDS`. При запуске через uv настройки читаются из `.env`:
+если `YANDEX_WEB_CLIENT_ID` не задан, используется `VITE_YANDEX_CLIENT_ID`.
+Не задавайте пустой override при запуске через uv, если хотите использовать VITE-настройку.
+
+Попытки хранятся в PostgreSQL; миграция `0005` обязательна. Обновление сервера:
+
+```sh
+docker compose -f compose.yaml -f compose.production.yaml build api caddy
+docker compose -f compose.yaml -f compose.production.yaml run --rm migrate
+docker compose -f compose.yaml -f compose.production.yaml up -d --wait
+```
+
+Точное поведение, защита state/PKCE, ошибки и проверка сессии исходным окном описаны
+в [контракте Яндекс ID](../docs/yandex-id.md#резервный-вход-без-sdk). Для callback
+не включайте логирование query: код Яндекса является одноразовым секретом.
+
+Укажите в `.env` реальные зарегистрированные приложения для веба и мобильных платформ:
 `YANDEX_CLIENT_IDS=["реальный-client-id"]`. Не помещайте OAuth-токены в `.env`,
 командную строку, Git или логи. Передавайте их в теле `/api/v1/auth/yandex` по HTTPS.
 Пустой allowlist возвращает 503 `IDENTITY_PROVIDER_UNAVAILABLE`; тестового входа

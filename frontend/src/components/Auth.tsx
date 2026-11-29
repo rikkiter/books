@@ -12,6 +12,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { ApiError, getCsrf, loadSession, loginWithYandex, sessionStore } from '../api/client'
 import { clientId, initYandex, resetYandex, webOrigin, yandexAuthError } from '../api/yandex'
 import { Button, ErrorNotice, Modal, Notice } from './UI'
+import { OAuthLogin } from './OAuthLogin'
 
 const LoginContext = createContext<() => void>(() => {})
 export function useSession() {
@@ -73,8 +74,8 @@ function YandexLogin() {
   if (unavailable)
     return (
       <Notice>
-        Вход через Яндекс пока не настроен. Точки и книги можно смотреть без входа. Заполненная
-        форма останется на месте.
+        Кнопка Яндекс ID для этого адреса не настроена. Точки и книги можно смотреть без входа.
+        Заполненная форма останется на месте.
       </Notice>
     )
   return (
@@ -126,6 +127,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         <Modal title="Рады видеть вас" onClose={close}>
           <p>Войдите, чтобы делиться книгами и помогать нам проверять полки.</p>
           <YandexLogin />
+          <OAuthLogin />
           <Button variant="quiet" onClick={close}>
             Продолжить просмотр
           </Button>

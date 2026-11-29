@@ -64,7 +64,12 @@ class RequestPolicy:
         if (
             scope["method"] in {"POST", "PUT"}
             and path.startswith("/api/v1/")
-            and path not in {"/api/v1/auth/web/refresh", "/api/v1/auth/web/logout"}
+            and path
+            not in {
+                "/api/v1/auth/web/refresh",
+                "/api/v1/auth/web/logout",
+                "/api/v1/auth/web/oauth/start",
+            }
         ):
             expected = "multipart/form-data" if path == "/api/v1/images" else "application/json"
             if content_type != expected:

@@ -1,6 +1,6 @@
 from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -15,6 +15,12 @@ class Settings(BaseSettings):
     minio_secure: bool = False
     minio_bucket: str = "listai-images"
     yandex_client_ids: list[str] = []
+    yandex_web_client_id: str = Field(
+        "",
+        validation_alias=AliasChoices(
+            "YANDEX_WEB_CLIENT_ID", "VITE_YANDEX_CLIENT_ID", "yandex_web_client_id"
+        ),
+    )
     web_origin: str = "https://listai-dev.duckdns.org"
     csrf_secret: SecretStr = SecretStr("")
     csrf_ttl_seconds: int = Field(600, ge=1)

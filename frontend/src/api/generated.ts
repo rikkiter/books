@@ -144,6 +144,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/auth/web/oauth/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Начать резервный веб-вход через Яндекс OAuth без SDK
+         * @description После GET /auth/web/csrf проверяет точный Origin и связанный CSRF-токен. Тело не требуется. Создаёт в PostgreSQL одноразовую попытку на 600 секунд с PKCE S256 и случайным state; хранит хеш state, verifier и привязку к текущей веб-сессии либо анонимному login-контексту. Предыдущие попытки этого контекста инвалидируются, включая выполняющийся обмен кода. Анонимный контекст и его HttpOnly-cookie продлеваются на 600 секунд. Возвращает ссылку только на https://oauth.yandex.ru/authorize и публичный attempt_id для сопоставления результата в исходном окне. Frontend открывает ссылку в отдельном окне, сохраняя форму и File в исходной странице. Использует общий с SDK/мобильным входом лимит yandex 20 запросов в минуту на IP. Требует YANDEX_WEB_CLIENT_ID из YANDEX_CLIENT_IDS; отсутствие настроек возвращает 503 IDENTITY_PROVIDER_UNAVAILABLE без успешного входа.
+         */
+        post: operations["startWebOAuth"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/web/oauth/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Завершить резервный вход по коду Яндекса
+         * @description Redirect URI, зарегистрированный в Яндекс OAuth. Это top-level переход в окне входа; Origin и X-CSRF-Token здесь не требуются. Вместо них обязательны непредсказуемый state, HttpOnly-cookie исходного браузерного контекста, PKCE и однократное использование попытки. Проверяет привязку и срок, атомарно помечает попытку использованной до внешнего I/O и удаляет сохранённый verifier. Backend обменивает code на токен через POST Яндекса, проверяет id и точное совпадение client_id с настройкой веб-приложения и allowlist. Повторно проверяет контекст и срок после I/O, атомарно создаёт веб-сессию и отзывает предыдущую сессию только этого браузера. Провайдерские токены не сохраняются и не передаются frontend. При успехе устанавливает обычные access/refresh-cookie и удаляет login-cookie. При ошибке cookie и прежняя сессия сохраняются. Отказ/ошибка провайдера требует новой попытки. Все бизнес-исходы дают 303 на фиксированный WEB_ORIGIN/auth/yandex/complete с result=success|error, attempt (SHA-256 state) и безопасным именованным code при ошибке: OAUTH_STATE_INVALID, CSRF_FAILED, OAUTH_ACCESS_DENIED, INVALID_OAUTH_CODE, INVALID_PROVIDER_TOKEN, PROVIDER_CLIENT_MISMATCH, IDENTITY_PROVIDER_UNAVAILABLE или INTERNAL_ERROR. Произвольный redirect не принимается. Токен и код Яндекса в Location не передаются. Frontend сверяет attempt и origin, затем подтверждает сессию через /me; сообщения окна сами по себе не подтверждают вход. Callback не расходует второй лимит и не зависит от Redis. Код, state и query callback запрещены в логах. Параметры state/code/error не могут повторяться.
+         */
+        get: operations["completeWebOAuth"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/me": {
         parameters: {
             query?: never;
@@ -996,6 +1036,13 @@ export interface components {
             /** @description Оставшийся срок CSRF-токена в секундах. Начальная настройка — 600 секунд. */
             expires_in: number;
         };
+        WebOAuthStart: {
+            /** Format: uri */
+            authorization_url: string;
+            /** @description SHA-256 state; идентификатор сопоставления окон, не доказательство авторизации. */
+            attempt_id: string;
+            expires_in: number;
+        };
         /**
          * @description Данные веб-сессии без access_token и refresh_token. Учётные токены передаются только в HttpOnly-cookie. CSRF-токен привязан к серверной сессии; ротация refresh не инвалидирует другие CSRF-токены этой сессии до их истечения.
          * @example {
@@ -1257,7 +1304,7 @@ export interface components {
         /** @description Минимальное время до повторной попытки, в секундах. */
         RetryAfter: string;
         /**
-         * @description Три отдельных поля Set-Cookie: access, refresh и удаление анонимного login-контекста. Массив моделирует повторяющийся заголовок; значения нельзя объединять запятыми. Max-Age access/refresh совпадает с expires_in/refresh_expires_in в JSON. Domain отсутствует.
+         * @description Три отдельных поля Set-Cookie: access, refresh и удаление анонимного login-контекста. Массив моделирует повторяющийся заголовок; значения нельзя объединять запятыми. Max-Age access/refresh задаётся настройками сроков; при JSON-ответе совпадает с expires_in/refresh_expires_in. Domain отсутствует.
          * @example [
          *       "__Host-listai_access=example_web_access_token; Path=/; Max-Age=900; HttpOnly; Secure; SameSite=Lax",
          *       "__Secure-listai_refresh=example_web_refresh_token; Path=/api/v1/auth/web; Max-Age=2592000; HttpOnly; Secure; SameSite=Lax",
@@ -1274,7 +1321,7 @@ export interface components {
          */
         WebSessionCookies: string[];
         /**
-         * @description Выдаётся для анонимного login-контекста при отсутствии действующего контекста. При доступной веб-сессии этот заголовок не требуется. Не является сессионной авторизацией.
+         * @description Выдаётся для нового анонимного login-контекста либо продлевается OAuth start на 600 секунд. При доступной веб-сессии этот заголовок не требуется. Не является сессионной авторизацией.
          * @example __Host-listai_login=example_anonymous_context; Path=/; Max-Age=600; HttpOnly; Secure; SameSite=Lax
          */
         WebLoginContextCookie: string;
@@ -1579,6 +1626,85 @@ export interface operations {
                 content?: never;
             };
             403: components["responses"]["WebForbidden"];
+            default: components["responses"]["UnexpectedError"];
+        };
+    };
+    startWebOAuth: {
+        parameters: {
+            query?: never;
+            header: {
+                /**
+                 * @description Браузер устанавливает автоматически. Должен точно совпадать с настроенным WEB_ORIGIN (схема, хост и порт). Отсутствующий, null или посторонний Origin даёт 403 ORIGIN_NOT_ALLOWED.
+                 * @example https://listai.example
+                 */
+                Origin: components["parameters"]["WebOrigin"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Попытка создана; access/refresh-cookie не изменены. */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["NoStore"];
+                    "Set-Cookie": components["headers"]["WebLoginContextCookie"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "authorization_url": "https://oauth.yandex.ru/authorize?response_type=code&client_id=example&redirect_uri=https%3A%2F%2Flistai.example%2Fapi%2Fv1%2Fauth%2Fweb%2Foauth%2Fcallback&state=example&code_challenge=example&code_challenge_method=S256",
+                     *       "attempt_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                     *       "expires_in": 600
+                     *     }
+                     */
+                    "application/json": components["schemas"]["WebOAuthStart"];
+                };
+            };
+            403: components["responses"]["WebForbidden"];
+            429: components["responses"]["TooManyRequests"];
+            /** @description RATE_LIMITER_UNAVAILABLE при отказе Redis; IDENTITY_PROVIDER_UNAVAILABLE при отсутствии настроек OAuth. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            default: components["responses"]["UnexpectedError"];
+        };
+    };
+    completeWebOAuth: {
+        parameters: {
+            query?: {
+                state?: string;
+                code?: string;
+                error?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Возврат в собственную страницу завершения; на ошибке Set-Cookie отсутствует. */
+            303: {
+                headers: {
+                    /**
+                     * @description Фиксированная страница frontend; параметры не содержат кода или токенов Яндекса.
+                     * @example https://listai.example/auth/yandex/complete?result=success&attempt=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                     */
+                    Location?: string;
+                    "Cache-Control": components["headers"]["NoStore"];
+                    "Set-Cookie": components["headers"]["WebLoginCookies"];
+                    "Referrer-Policy"?: "no-referrer";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationError"];
             default: components["responses"]["UnexpectedError"];
         };
     };

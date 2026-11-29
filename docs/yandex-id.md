@@ -1,6 +1,6 @@
 # Интеграция Яндекс ID
 
-Проверено по официальной документации 2026-11-28. HTTP-контракт: [OpenAPI 0.2.0](openapi.yaml). Мобильные и веб-клиенты используют общую идентичность Яндекса и отдельные собственные сессии Листай.
+Проверено по официальной документации 2026-11-30. HTTP-контракт: [OpenAPI 0.3.0](openapi.yaml). Мобильные и веб-клиенты используют общую идентичность Яндекса и отдельные собственные сессии Листай.
 
 ## Flutter: контракт текущей версии
 
@@ -33,7 +33,50 @@
 4. Добавить Client ID, с которым работает веб, в серверный YANDEX_CLIENT_IDS. Можно настроить веб-платформу в общем OAuth-приложении или использовать отдельный разрешённый Client ID.
 5. Полученный OAuth-токен передавать только в JSON-теле веб-входа по HTTPS. Не выводить его в консоль, DOM, URL приложения, аналитику или логи.
 
-Проверка id и client_id, связывание аккаунта по provider и provider_user_id выполняются так же, как для мобильного клиента. В frontend не нужен client secret. Серверный Authorization Code flow и cookie-сессия — независимые решения: для выбранной схемы достаточно веб-SDK с OAuth-токеном.
+Проверка id и client_id, связывание аккаунта по provider и provider_user_id выполняются так же, как для мобильного клиента. В frontend не нужен client secret. При блокировке SDK доступен отдельный резервный вход Authorization Code с PKCE S256, описанный ниже.
+
+### Резервный вход без SDK
+
+Причина расширения контракта: блокировщики могут запрещать `autofill.yandex.ru/version`,
+и загрузка SDK не завершается. Резервная кнопка «Войти на странице Яндекса» всегда доступна
+на настроенном HTTPS-origin, независимо от результата SDK. Она открывает отдельное окно,
+сохраняя исходную страницу, поля формы, точку и File в памяти.
+
+1. В том же OAuth-приложении добавить **второй Redirect URI**:
+   `https://listai-dev.duckdns.org/api/v1/auth/web/oauth/callback`. Старый
+   `https://listai-dev.duckdns.org/auth/yandex/token` сохранить для SDK.
+2. `POST /auth/web/oauth/start` с Origin и X-CSRF-Token создаёт попытку на 600 секунд.
+   Backend генерирует случайные state и PKCE verifier, хранит в PostgreSQL хеш state,
+   verifier, Client ID и привязку к существующему HttpOnly login-контексту/сессии.
+   Анонимный контекст и cookie продлеваются на 600 секунд. Новая попытка инвалидирует
+   предыдущую, включая обмен кода, который ещё выполняется.
+3. Frontend открывает возвращённый `authorization_url` на `oauth.yandex.ru/authorize`.
+   Передаются response_type=code, точный redirect_uri, state, code_challenge_method=S256
+   и SHA-256 challenge. В этом пути нет autofill SDK, iframe или SDK приёма токена.
+4. GET callback — top-level переход из Яндекса. Проверяет state, срок и привязку
+   к HttpOnly-cookie браузера. Отдельный Origin/CSRF-заголовок не требуется: защиту
+   обеспечивают state, браузерная привязка и PKCE. До внешнего I/O попытка атомарно
+   помечается использованной, сохранённый verifier удаляется. Повтор кода не обрабатывается.
+5. Backend отправляет код и verifier в POST `https://oauth.yandex.ru/token` и проверяет
+   полученный токен через `/info`: id и точное совпадение client_id с настроенным веб-клиентом
+   и allowlist. Яндекс поддерживает PKCE без client_secret. Провайдерские токены остаются
+   только в памяти серверного запроса и не сохраняются. После внешнего I/O повторно
+   проверяются контекст и попытка; затем атомарно создаётся обычная веб-сессия.
+6. Callback устанавливает HttpOnly-cookie при успехе и возвращает 303 на фиксированную
+   `/auth/yandex/complete`. При ошибке cookie и старая сессия не меняются. Произвольный
+   return URL не принимается. В Location нет кода или токенов Яндекса: только исход,
+   безопасный код ошибки и attempt — SHA-256 state для сопоставления окон.
+7. Страница завершения сообщает результат через postMessage с точным origin и
+   BroadcastChannel. Исходное окно сопоставляет attempt и проверяет `/me`; сообщение
+   не является доказательством входа. Периодический GET `/me` покрывает случаи, когда
+   браузер/провайдер разрывает opener. После входа CSRF в памяти сбрасывается.
+   Закрытие модального окна/отмена ожидания прерывает проверку. При блокировке popup
+   показывается просьба разрешить окно для сайта. Истечение/отказ требует новой попытки.
+
+Код, state, verifier, токены и query callback не записывать в access/error/APM-логи.
+В Compose Uvicorn работает без access-log; Caddy access-log не включён.
+Это устраняет зависимость от autofill; блокировку самой страницы Яндекс OAuth
+расширением сайт отменить не может.
 
 ### Endpoints
 
@@ -43,6 +86,8 @@
 | --- | --- |
 | GET /auth/web/csrf | Получить CSRF-токен для входа или существующей веб-сессии |
 | POST /auth/web/yandex | Обменять OAuth-токен Яндекса на собственные HttpOnly-cookie |
+| POST /auth/web/oauth/start | Получить ссылку для резервного входа без SDK |
+| GET /auth/web/oauth/callback | Однократно обработать code/state и вернуться в окно frontend |
 | POST /auth/web/refresh | Обновить веб-сессию через refresh-cookie |
 | POST /auth/web/logout | Отозвать текущую веб-сессию и удалить её cookie |
 | GET /me | Получить пользователя по access-cookie или мобильному Bearer-токену |
@@ -102,7 +147,7 @@ Cookie выпускаются отдельными полями Set-Cookie, не
 - HttpOnly ограничивает чтение cookie скриптом, но не предотвращает выполнение запросов через XSS. SameSite=Lax дополняет проверки, а не заменяет CSRF-защиту.
 - При наличии Authorization общие endpoints используют только Bearer: неверный Bearer не заменяется cookie. Мобильный Bearer-запрос не требует CSRF или Origin. Веб-эндпоинты /auth/web/* работают с cookie и не обходят CSRF по наличию Authorization.
 - Проверки авторизации и CSRF выполняются до чтения сохранённого ответа идемпотентности. После успешных проверок повтор сохранённого действия не расходует лимит и не применяется повторно.
-- Не менять бизнес-данные через GET и не включать токены в URL. Ответы авторизации, /me и CSRF имеют Cache-Control: no-store.
+- Не менять бизнес-данные через GET и не включать токены в URL. OAuth callback — специальный GET протокола с одноразовым code/state, которые запрещены в логах и удаляются при 303 на страницу завершения. Ответы авторизации, /me и CSRF имеют Cache-Control: no-store.
 
 ### Обновление и выход
 
@@ -125,11 +170,12 @@ POST /auth/web/logout не требует JSON-тела и не зависит �
 | 503 IDENTITY_PROVIDER_UNAVAILABLE | Не удалось проверить вход через Яндекс ID |
 | 503 RATE_LIMITER_UNAVAILABLE | Недоступен ограничитель Redis |
 
-Веб-вход и мобильный /auth/yandex используют общий лимит 20 запросов в минуту на IP. Веб-обновление и мобильный /auth/refresh — общий лимит 60 в минуту на IP. Получение CSRF и выход не зависят от Redis. На ошибках проверок CSRF, Origin и refresh не изменять cookie.
+Веб-вход SDK, OAuth start и мобильный /auth/yandex используют общий лимит 20 запросов в минуту на IP. Callback не расходует второй лимит и не зависит от Redis. Веб-обновление и мобильный /auth/refresh — общий лимит 60 в минуту на IP. Получение CSRF и выход не зависят от Redis. На ошибках проверок CSRF, Origin и refresh не изменять cookie.
 
 ### Настройки
 
 - YANDEX_CLIENT_IDS — разрешённые Client ID мобильных и веб-приложений.
+- YANDEX_WEB_CLIENT_ID — конкретный Client ID резервного веб-входа из allowlist; в Compose по умолчанию берётся из VITE_YANDEX_CLIENT_ID. Client secret не требуется.
 - WEB_ORIGIN — один точный HTTPS-origin frontend/API; для другого окружения используется его отдельная конфигурация.
 - CSRF_SECRET — отдельный стойкий серверный секрет для подписи CSRF, хранится вне Git и frontend.
 - Client ID и URL вспомогательной страницы — публичные настройки frontend, соответствующие регистрации Яндекс OAuth.
@@ -153,6 +199,7 @@ POST /auth/web/logout не требует JSON-тела и не зависит �
 - [LoginSDK: OAuth и JWT](https://yandex.ru/dev/id/doc/ru/mobileauthsdk/about).
 - [Информация о пользователе: заголовок OAuth, id, client_id, psuid и права](https://yandex.ru/dev/id/doc/ru/user-information).
 - [Настройка платформ Яндекс OAuth](https://yandex.ru/dev/id/doc/ru/register-auth).
+- [Authorization Code и PKCE, включая обмен без client secret](https://yandex.ru/dev/id/doc/ru/codes/code-url).
 - [Подключение веб-SDK и вспомогательной страницы](https://yandex.ru/dev/id/doc/ru/suggest-connection).
 - [Параметры и origin веб-SDK](https://yandex.ru/dev/id/doc/ru/suggest/script-sdk-suggest).
 - [Передача токена вспомогательной страницей](https://yandex.ru/dev/id/doc/ru/suggest/script-sdk-suggest-token).

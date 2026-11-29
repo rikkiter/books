@@ -223,6 +223,30 @@ export async function loginWithYandex(accessToken: string) {
   )
 }
 
+export async function startOAuth(signal: AbortSignal) {
+  const token = await getCsrf(true)
+  return raw<Schema['WebOAuthStart']>('/auth/web/oauth/start', {
+    method: 'POST',
+    headers: { 'X-CSRF-Token': token },
+    signal,
+  })
+}
+
+export async function syncOAuthSession(signal: AbortSignal): Promise<boolean> {
+  let user: User
+  try {
+    user = await raw<User>('/me', { signal })
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) return false
+    throw error
+  }
+  signal.throwIfAborted()
+  csrf = null // The callback replaced the anonymous context or previous session.
+  publish(user)
+  channel?.postMessage('changed')
+  return true
+}
+
 export async function logout() {
   const token = await getCsrf()
   await raw<void>('/auth/web/logout', { method: 'POST', headers: { 'X-CSRF-Token': token } })

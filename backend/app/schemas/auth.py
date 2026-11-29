@@ -42,3 +42,9 @@ class WebSession(Schema):
     csrf_expires_in: Annotated[int, Field(ge=1)]
     expires_in: Annotated[int, Field(ge=1)]
     refresh_expires_in: Annotated[int, Field(ge=1)]
+
+
+class WebOAuthStart(Schema):
+    authorization_url: str
+    attempt_id: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+    expires_in: Annotated[int, Field(ge=1)]

@@ -97,7 +97,8 @@ async def api(migrated):
             await db.execute(
                 text(
                     "TRUNCATE users, sessions, access_tokens, refresh_tokens, images, books, "
-                    "points, inventory, reports, idempotency, web_login_contexts CASCADE",
+                    "points, inventory, reports, idempotency, web_login_contexts, "
+                    "web_oauth_attempts CASCADE",
                 )
             )
         await app.state.limiter.redis.flushdb()

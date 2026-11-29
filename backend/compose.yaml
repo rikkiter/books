@@ -72,6 +72,7 @@ services:
       MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-local-listai}
       MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-local-development-only}
       FORWARDED_ALLOW_IPS: 172.29.237.10
+      YANDEX_WEB_CLIENT_ID: ${YANDEX_WEB_CLIENT_ID:-${VITE_YANDEX_CLIENT_ID:-}}
     depends_on:
       migrate: {condition: service_completed_successfully}
       redis: {condition: service_healthy}

@@ -28,6 +28,55 @@ beforeEach(() => {
 })
 
 describe('cookie API client', () => {
+  it('checks OAuth cookies via /me and obtains CSRF for the new session before writing', async () => {
+    let authenticated = false
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string, init?: RequestInit) => {
+        if (input.endsWith('/csrf'))
+          return json({
+            ...csrf,
+            csrf_token: authenticated ? 'oauth-session-csrf' : 'anonymous-csrf',
+          })
+        if (input.endsWith('/me')) return authenticated ? json(user) : unauthorized()
+        if (input.endsWith('/oauth/start')) {
+          expect(init?.credentials).toBe('same-origin')
+          expect(new Headers(init?.headers).get('X-CSRF-Token')).toBe('anonymous-csrf')
+          expect(init?.body).toBeUndefined()
+          return json({
+            authorization_url: 'https://oauth.yandex.ru/authorize',
+            attempt_id: 'a'.repeat(64),
+            expires_in: 600,
+          })
+        }
+        expect(new Headers(init?.headers).get('X-CSRF-Token')).toBe('oauth-session-csrf')
+        return json({ ok: true })
+      }),
+    )
+    const client = await import('./client')
+    const signal = new AbortController().signal
+    await client.startOAuth(signal)
+    expect(await client.syncOAuthSession(signal)).toBe(false)
+    expect(client.sessionStore.snapshot().user).toBeNull()
+    authenticated = true
+    expect(await client.syncOAuthSession(signal)).toBe(true)
+    await client.request('/reports', { method: 'POST', body: {} })
+    expect(client.sessionStore.snapshot().user).toEqual(user)
+  })
+
+  it('does not accept a late OAuth session check after the login was cancelled', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json(user)),
+    )
+    const client = await import('./client')
+    const controller = new AbortController()
+    const pending = client.syncOAuthSession(controller.signal)
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    expect(client.sessionStore.snapshot().user).toBeNull()
+  })
+
   it('sends CSRF and same-origin credentials without storing authentication tokens', async () => {
     const fetcher = vi.fn(async (input: string, init?: RequestInit) => {
       if (input.endsWith('/csrf')) return json(csrf)
