@@ -1,0 +1,9 @@
+# Isolated ports for a parallel review run. Use LISTAI_TEST_PORT_OFFSET=1 in pytest.
+# docker compose -p listai-web-review -f compose.test.yaml -f compose.test-review.yaml up -d --wait
+services:
+  postgres:
+    ports: !override ['127.0.0.1:55433:5432']
+  redis:
+    ports: !override ['127.0.0.1:56380:6379']
+  minio:
+    ports: !override ['127.0.0.1:59001:9000']

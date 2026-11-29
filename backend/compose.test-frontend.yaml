@@ -1,0 +1,9 @@
+# Dedicated ports for frontend-task backend checks; no working data.
+# LISTAI_TEST_PORT_OFFSET=2 RUN_INTEGRATION=1 uv run pytest
+services:
+  postgres:
+    ports: !override ['127.0.0.1:55434:5432']
+  redis:
+    ports: !override ['127.0.0.1:56381:6379']
+  minio:
+    ports: !override ['127.0.0.1:59002:9000']

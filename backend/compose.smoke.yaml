@@ -1,0 +1,51 @@
+# Isolated frontend + backend + Caddy smoke environment. Never use for real data.
+# docker compose --env-file .env.example -p listai-frontend-smoke -f compose.yaml -f compose.smoke.yaml up --build -d --wait
+services:
+  postgres:
+    environment:
+      POSTGRES_USER: listai_smoke
+      POSTGRES_PASSWORD: listai_smoke_only
+      POSTGRES_DB: listai_smoke
+    volumes: !override []
+    tmpfs: [/var/lib/postgresql/data]
+  minio:
+    environment:
+      MINIO_ROOT_USER: listai-smoke
+      MINIO_ROOT_PASSWORD: listai-smoke-only-password
+    volumes: !override []
+    tmpfs: ['/data:uid=10001,gid=10001,mode=0700']
+  migrate:
+    image: listai-smoke-api:local
+    env_file: !override [.env.example]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://listai_smoke:listai_smoke_only@postgres:5432/listai_smoke
+  api:
+    image: listai-smoke-api:local
+    env_file: !override [.env.example]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://listai_smoke:listai_smoke_only@postgres:5432/listai_smoke
+      MINIO_ACCESS_KEY: listai-smoke
+      MINIO_SECRET_KEY: listai-smoke-only-password
+      WEB_ORIGIN: https://localhost:18443
+      CSRF_SECRET: isolated-smoke-only-csrf-secret-at-least-32-characters
+      YANDEX_CLIENT_IDS: '[]'
+      FORWARDED_ALLOW_IPS: 172.29.238.10
+  caddy:
+    image: listai-smoke-web:local
+    build:
+      args:
+        VITE_YANDEX_CLIENT_ID: ''
+        VITE_WEB_ORIGIN: https://localhost:18443
+    ports: !override ['127.0.0.1:18080:80', '127.0.0.1:18443:443']
+    environment:
+      SITE_ADDRESS: https://localhost
+    volumes: !override [./Caddyfile:/etc/caddy/Caddyfile:ro]
+    tmpfs: [/data, /config]
+    networks:
+      internal:
+        ipv4_address: 172.29.238.10
+      edge: {}
+networks:
+  internal:
+    ipam:
+      config: !override [{subnet: 172.29.238.0/24}]

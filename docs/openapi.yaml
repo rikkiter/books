@@ -1,0 +1,2934 @@
+openapi: 3.1.0
+info:
+  title: Листай — API MVP
+  version: 0.2.0
+  description: 'Проект контракта бесплатного букшеринга по docs/idea.md и docs/user-flow.md. Приложение показывает
+    книги на партнерских точках, принимает добровольные сообщения и фотографии. Администратор вручную подтверждает
+    наличие. Количество учитывается для пары точка–книга, а не для каждого физического экземпляра.
+
+
+    Публичный каталог доступен без входа. Запись требует собственного Bearer-токена либо HttpOnly access-cookie;
+    /admin/* также требуют role=admin. Мобильный вход сохраняет прежний контракт. Веб использует SDK Яндекса и отдельные
+    /auth/web/*. Токен Яндекса передаётся только в /auth/yandex или /auth/web/yandex. Все соединения с рабочим API
+    должны использовать HTTPS; веб работает на https://listai-dev.duckdns.org.
+
+
+    Пагинация: limit и непрозрачный cursor, next_cursor=null в конце. Точки и книги упорядочены по created_at, id
+    по возрастанию; списки наличия — по book_id, точки конкретной книги — по point_id; сообщения — по submitted_at,
+    id по возрастанию. Курсор привязан к пути и фильтрам. Пустые списки возвращают 200 и items=[].
+
+
+    Изменение и удаление существующих данных защищены expected_version. Несовпадение даёт 409 без частичного сохранения.
+    Количество всегда абсолютное и неотрицательное; сообщения не применяются как автоматические прибавления и вычитания.
+    Нулевые остатки сохраняют версию. Время проверки задаётся сервером; даты — RFC 3339 в UTC.
+
+
+    Рабочие уточнения из user-flow.md сохранены: ручная модерация новых книг и пользовательских изменений, отдельное
+    предупреждение о возможном отсутствии. Пределы страниц, загрузок и полей — проектные ограничения этой версии.
+
+
+    Подписка, оплата, аренда, доставка, резервирование, обязательный возврат, штрафы, баллы, полнотекстовый поиск
+    и распознавание книг камерой в этот контракт не входят.
+
+
+    Веб работает с API на одном origin через Caddy. Cookie: access __Host-listai_access (HttpOnly, Secure, SameSite=Lax,
+    Path=/), refresh __Secure-listai_refresh (HttpOnly, Secure, SameSite=Lax, Path=/api/v1/auth/web), без Domain.
+    До входа GET /auth/web/csrf выдаёт анонимный __Host-listai_login и связанный CSRF-токен. Все cookie-аутентифицированные
+    POST/PUT/PATCH/DELETE требуют X-CSRF-Token и точного совпадения Origin с WEB_ORIGIN. GET/HEAD не изменяют бизнес-данные.
+    Cookie и CSRF имеют независимые назначения; CSRF не является авторизацией. При наличии Authorization используется
+    только Bearer; ошибочный Bearer не заменяется cookie, а cookie этого запроса не определяют пользователя. Bearer-клиенты
+    общих API-операций не требуют CSRF или Origin. Мобильные /auth/yandex, /auth/refresh, /auth/logout сохраняют
+    JSON-контракт, не читают и не устанавливают веб-cookie. Веб-эндпоинты не заменяют cookie на Bearer и не обходят
+    CSRF по наличию Authorization. Публичные catalog GET остаются без авторизации. Проверки доступа к изображениям
+    одинаковы для обоих транспортов.'
+servers:
+- url: /api/v1
+  description: Относительный базовый путь на https://listai-dev.duckdns.org.
+security:
+- bearerAuth: []
+- cookieAuth: []
+tags:
+- name: Авторизация
+  description: Мобильный вход через Яндекс ID и собственные Bearer-токены. JSON-контракт сохранён.
+  externalDocs:
+    description: Официальный API информации о пользователе Яндекса.
+    url: https://yandex.ru/dev/id/doc/ru/user-information
+- name: Веб-авторизация
+  description: Веб-SDK Яндекса, собственные HttpOnly access/refresh-cookie и CSRF-защита на одном origin.
+  externalDocs:
+    description: Подключение официального веб-SDK Яндекса.
+    url: https://yandex.ru/dev/id/doc/ru/suggest-connection
+- name: Изображения
+- name: Каталог
+- name: Сообщения
+- name: 'Админка: точки'
+- name: 'Админка: каталог'
+- name: 'Админка: наличие'
+- name: 'Админка: сообщения'
+x-source-documents:
+- idea.md
+- user-flow.md
+- yandex-id.md
+paths:
+  /auth/yandex:
+    post:
+      operationId: loginWithYandex
+      summary: Войти по OAuth-токену Яндекс ID
+      tags:
+      - Авторизация
+      responses:
+        '200':
+          description: Успешный ответ.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenPair'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+        '400':
+          description: Некорректный запрос, INVALID_PROVIDER_TOKEN или PROVIDER_CLIENT_MISMATCH.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                INVALID_PROVIDER_TOKEN:
+                  value:
+                    code: INVALID_PROVIDER_TOKEN
+                    message: Токен Яндекса недействителен.
+                    request_id: req_example_001
+                PROVIDER_CLIENT_MISMATCH:
+                  value:
+                    code: PROVIDER_CLIENT_MISMATCH
+                    message: Токен выдан другому OAuth-приложению.
+                    request_id: req_example_001
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+        '503':
+          description: 'Яндекс ID недоступен: IDENTITY_PROVIDER_UNAVAILABLE; отказ Redis: RATE_LIMITER_UNAVAILABLE.
+            Вход не выполняется.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                identity_provider_unavailable:
+                  value:
+                    code: IDENTITY_PROVIDER_UNAVAILABLE
+                    message: Не удалось проверить вход через Яндекс ID.
+                    request_id: req_example_001
+                rate_limiter_unavailable:
+                  value:
+                    code: RATE_LIMITER_UNAVAILABLE
+                    message: Ограничитель запросов недоступен.
+                    request_id: req_example_001
+      security: []
+      description: 'Контракт мобильного входа из docs/yandex-id.md. Backend проверяет токен запросом GET https://login.yandex.ru/info?format=json
+        с заголовком Authorization: OAuth <token>, проверяет непустой строковый id и client_id по серверному allowlist.
+        Идентичность определяется парой provider=yandex и provider_user_id=id; email не используется для объединения
+        аккаунтов. Новый пользователь получает role=user; роль admin назначается вне этого API. Возвращаются собственные
+        токены сервиса. Провайдерский токен не сохраняется и не включается в логи. Client secret, user ID и роль
+        от клиента не принимаются. JWT LoginSDK и браузерный callback не входят в этот контракт.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/YandexLoginRequest'
+      x-user-flow-scenarios:
+      - 2
+  /auth/refresh:
+    post:
+      operationId: refreshSession
+      summary: Обновить собственную сессию
+      tags:
+      - Авторизация
+      responses:
+        '200':
+          description: Успешный ответ.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenPair'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/RateLimiterUnavailable'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+        '401':
+          description: 'Refresh token истёк, отозван или уже использован: INVALID_REFRESH_TOKEN. Требуется повторный
+            вход.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security: []
+      description: Проверить refresh token сервиса и выдать новую пару токенов. Refresh token ротируется, использованный
+        больше не принимается. Токен Яндекса не нужен.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshTokenRequest'
+      x-user-flow-scenarios:
+      - 2
+  /auth/logout:
+    post:
+      operationId: logoutSession
+      summary: Завершить собственную сессию
+      tags:
+      - Авторизация
+      responses:
+        '204':
+          description: Операция выполнена; тело ответа отсутствует.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+      security: []
+      description: Отзывает сессию, определённую refresh token, и доступ по её собственным access tokens. Повторный
+        отзыв, неизвестный или уже отозванный токен возвращают 204 без раскрытия наличия сессии. Просроченный access
+        token не препятствует выходу. Разрешение приложения в Яндексе не отзывается.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshTokenRequest'
+      x-user-flow-scenarios:
+      - 2
+  /auth/web/csrf:
+    get:
+      operationId: getWebCsrfToken
+      summary: Получить CSRF-токен перед веб-входом или восстановить его
+      description: При действующем access- либо refresh-cookie выдаёт CSRF-токен, привязанный к веб-сессии. Истёкший
+        access-cookie не препятствует восстановлению токена через действующий refresh-cookie. Если действующей сессии
+        нет, создаёт или использует анонимный login-контекст и выдаёт связанный с ним токен для защиты входа от
+        login CSRF. Анонимный контекст живёт 600 секунд. CSRF-токен подписан и связан с конкретным контекстом; одного
+        произвольного значения в заголовке недостаточно. В Origin при его наличии допускается только WEB_ORIGIN;
+        Sec-Fetch-Site=cross-site отклоняется. Широкий credentialed CORS запрещён. Ответ не содержит токенов авторизации
+        или данных пользователя. Операция не зависит от Redis и не обновляет access/refresh. JavaScript хранит csrf_token
+        в памяти и передаёт в X-CSRF-Token; после перезагрузки страницы получает его снова.
+      tags:
+      - Веб-авторизация
+      security:
+      - {}
+      - cookieAuth: []
+      - webRefreshCookie: []
+      x-user-flow-scenarios:
+      - 2
+      responses:
+        '200':
+          description: CSRF-токен получен.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            Set-Cookie:
+              $ref: '#/components/headers/WebLoginContextCookie'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebCsrfResponse'
+              example:
+                csrf_token: csrf_example_0123456789abcdefghijklmnopqrstuvwxyz
+                expires_in: 600
+        '403':
+          $ref: '#/components/responses/WebForbidden'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+  /auth/web/yandex:
+    post:
+      operationId: loginWebWithYandex
+      summary: Войти на вебе по OAuth-токену SDK Яндекса
+      description: Сначала вызвать GET /auth/web/csrf. Затем получить OAuth-токен через официальные sdk-suggest.js
+        и sdk-suggest-token.js с response_type=token и отправить его в access_token. Принимается CSRF-токен анонимного
+        login-контекста либо текущей веб-сессии. Сервер проверяет Origin и CSRF, затем токен Яндекса через /info
+        и client_id по allowlist. Создаёт новую собственную веб-сессию и устанавливает HttpOnly access/refresh-cookie.
+        Предыдущую действующую веб-сессию этого браузера при повторном входе отзывает; сессии других устройств сохраняет.
+        Анонимный login-cookie удаляется. Собственные access/refresh tokens в JSON не возвращаются. Cookie и контекст
+        входа не меняются при ошибке. JWT, client secret, user ID и роль от клиента не принимаются. Использует общий
+        с мобильным /auth/yandex лимит 20 запросов в минуту на IP; отказ Redis даёт RATE_LIMITER_UNAVAILABLE, отказ
+        Яндекса — IDENTITY_PROVIDER_UNAVAILABLE. Серверный Authorization Code callback для этого SDK-сценария не
+        требуется.
+      tags:
+      - Веб-авторизация
+      security:
+      - webLoginCookie: []
+        csrfToken: []
+      - cookieAuth: []
+        csrfToken: []
+      - webRefreshCookie: []
+        csrfToken: []
+      x-user-flow-scenarios:
+      - 2
+      responses:
+        '200':
+          description: Веб-сессия создана.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            Set-Cookie:
+              $ref: '#/components/headers/WebLoginCookies'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebSession'
+              example:
+                user:
+                  id: 44444444-4444-4444-8444-444444444444
+                  display_name: Читатель
+                  role: user
+                csrf_token: csrf_example_0123456789abcdefghijklmnopqrstuvwxyz
+                csrf_expires_in: 600
+                expires_in: 900
+                refresh_expires_in: 2592000
+        '400':
+          description: Некорректный запрос, INVALID_PROVIDER_TOKEN или PROVIDER_CLIENT_MISMATCH.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                INVALID_PROVIDER_TOKEN:
+                  value:
+                    code: INVALID_PROVIDER_TOKEN
+                    message: Токен Яндекса недействителен.
+                    request_id: req_example_001
+                PROVIDER_CLIENT_MISMATCH:
+                  value:
+                    code: PROVIDER_CLIENT_MISMATCH
+                    message: Токен выдан другому OAuth-приложению.
+                    request_id: req_example_001
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          description: 'Яндекс ID недоступен: IDENTITY_PROVIDER_UNAVAILABLE; отказ Redis: RATE_LIMITER_UNAVAILABLE.
+            Вход не выполняется.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                identity_provider_unavailable:
+                  value:
+                    code: IDENTITY_PROVIDER_UNAVAILABLE
+                    message: Не удалось проверить вход через Яндекс ID.
+                    request_id: req_example_001
+                rate_limiter_unavailable:
+                  value:
+                    code: RATE_LIMITER_UNAVAILABLE
+                    message: Ограничитель запросов недоступен.
+                    request_id: req_example_001
+        '403':
+          $ref: '#/components/responses/WebForbidden'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+      parameters:
+      - $ref: '#/components/parameters/WebOrigin'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebYandexLoginRequest'
+            example:
+              access_token: example_yandex_oauth_token
+  /auth/web/refresh:
+    post:
+      operationId: refreshWebSession
+      summary: Обновить веб-сессию через HttpOnly refresh-cookie
+      description: Проверяет Origin и X-CSRF-Token, затем однократно использует refresh-cookie и ротирует обе учётные
+        cookie. Истёкший access-cookie не препятствует обновлению. JSON-тело и refresh token из JavaScript не нужны.
+        Возвращает пользователя, сроки и CSRF-токен; учётные токены передаются только в Set-Cookie. Новые и ранее
+        выданные CSRF-токены этой сессии действуют до собственного истечения. Frontend координирует обновление между
+        конкурентными запросами и вкладками. Ошибка не очищает cookie; при гонке можно проверить /me с уже обновлёнными
+        браузером cookie. Использует общий с /auth/refresh лимит 60 запросов в минуту на IP.
+      tags:
+      - Веб-авторизация
+      security:
+      - webRefreshCookie: []
+        csrfToken: []
+      x-user-flow-scenarios:
+      - 2
+      responses:
+        '200':
+          description: Веб-сессия обновлена.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            Set-Cookie:
+              $ref: '#/components/headers/WebSessionCookies'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebSession'
+              example:
+                user:
+                  id: 44444444-4444-4444-8444-444444444444
+                  display_name: Читатель
+                  role: user
+                csrf_token: csrf_example_0123456789abcdefghijklmnopqrstuvwxyz
+                csrf_expires_in: 600
+                expires_in: 900
+                refresh_expires_in: 2592000
+        '401':
+          $ref: '#/components/responses/WebUnauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/RateLimiterUnavailable'
+        '403':
+          $ref: '#/components/responses/WebForbidden'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+      parameters:
+      - $ref: '#/components/parameters/WebOrigin'
+  /auth/web/logout:
+    post:
+      operationId: logoutWebSession
+      summary: Завершить веб-сессию и удалить её cookie
+      description: 'Origin обязателен всегда. При действующей веб-сессии X-CSRF-Token обязателен и проверяется до
+        отзыва. Access-cookie может отсутствовать или истечь: refresh-cookie, включая уже использованный токен той
+        же сессии, позволяет найти сессию для выхода. Отзывает текущую сессию и удаляет access, refresh и login-cookie
+        с точным совпадением их путей. JSON-тело не требуется. Если cookie отсутствуют либо действующей сессии уже
+        нет, при разрешённом Origin возвращает 204 и удаляет оставшиеся cookie без требования CSRF. Повторный выход
+        безопасен. Другие сессии пользователя и разрешение приложения в Яндексе не отзываются. Не зависит от Redis.
+        На 403 cookie не меняются.'
+      tags:
+      - Веб-авторизация
+      security:
+      - {}
+      - cookieAuth: []
+        csrfToken: []
+      - webRefreshCookie: []
+        csrfToken: []
+      x-user-flow-scenarios:
+      - 2
+      responses:
+        '204':
+          description: Сессия завершена; тело ответа отсутствует.
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/ClearWebCookies'
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+        '403':
+          $ref: '#/components/responses/WebForbidden'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+      parameters:
+      - $ref: '#/components/parameters/WebOrigin'
+  /me:
+    get:
+      operationId: getCurrentUser
+      summary: Получить текущего пользователя и роль
+      tags:
+      - Авторизация
+      responses:
+        '200':
+          description: Успешный ответ.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+      x-user-flow-scenarios:
+      - 2
+  /images:
+    post:
+      operationId: uploadImage
+      summary: Загрузить фотографию
+      tags:
+      - Изображения
+      responses:
+        '201':
+          description: Успешный ответ.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Image'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/RateLimiterUnavailable'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+      description: Сначала загрузить файл, затем передать его id в описании книги, точки или сообщении. purpose=point_photo
+        доступен только администратору; book_photo и shelf_photo доступны авторизованным пользователям. Новый файл
+        приватен. Фото полки не публикуются; фото книги или точки становится публичным только после привязки администратором
+        к опубликованному описанию. Лимит 10 MiB относится к файлу, не к multipart-обвязке. Защитный предел всего
+        multipart-запроса — 12 MiB.
+      x-user-flow-scenarios:
+      - 6
+      - 7
+      - 8
+      - 9
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/ImageUploadRequest'
+            encoding:
+              file:
+                contentType: image/jpeg, image/png, image/webp
+      security:
+      - bearerAuth: []
+      - cookieAuth: []
+        csrfToken: []
+      parameters:
+      - $ref: '#/components/parameters/CookieOrigin'
+      x-cookie-csrf-required: true
+  /images/{image_id}:
+    get:
+      operationId: getImage
+      summary: Получить фотографию
+      tags:
+      - Изображения
+      responses:
+        '200':
+          description: Бинарное содержимое фотографии.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+            image/png:
+              schema:
+                type: string
+                format: binary
+            image/webp:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+      security:
+      - {}
+      - bearerAuth: []
+      - cookieAuth: []
+      description: Опубликованные фото книг и точек доступны без входа. Неопубликованное фото доступно только владельцу
+        или администратору. Фото полок всегда требуют входа. Для приватного или чужого файла без достаточных прав
+        возвращается 404. Переданный, но недействительный Bearer-токен даёт 401. Веб-клиент может использовать access-cookie.
+        Недействительный переданный Bearer имеет приоритет и не заменяется cookie. Фото полок доступны только владельцу
+        и администратору независимо от транспорта.
+      parameters:
+      - $ref: '#/components/parameters/ImageId'
+      x-user-flow-scenarios:
+      - 1
+      - 6
+      - 7
+      - 8
+      - 9
+      - 11
+  /points:
+    get:
+      operationId: listPoints
+      summary: Посмотреть партнерские точки
+      tags:
+      - Каталог
+      responses:
+        '200':
+          description: Успешный ответ.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PointsPage'
+              example:
+                items:
+                - id: 11111111-1111-4111-8111-111111111111
+                  version: 1
+                  name: НГТУ, 6 корпус
+                  address: Адрес корпуса — уточнить перед запуском
+                  location_description: Расположение шкафа — уточнить перед запуском
+                  opening_hours: Часы доступа — уточнить перед запуском
+                  status: active
+                  landmark: Ориентир — уточнить перед запуском
+                  photo: null
+                  created_at: '2026-11-26T09:00:00Z'
+                  updated_at: '2026-11-26T09:00:00Z'
+                next_cursor: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+      security: []
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      - name: status
+        in: query
+        schema:
+          type: string
+          enum:
+          - active
+          - temporarily_closed
+        description: Без фильтра возвращаются активные и временно закрытые точки.
+      x-user-flow-scenarios:
+      - 1
+  /points/{point_id}:
+    get:
+      operationId: getPoint
+      summary: Посмотреть расположение и часы доступа точки
+      tags:
+      - Каталог
+      responses:
+        '200':
+          description: Успешный ответ.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Point'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+      security: []
+      parameters:
+      - $ref: '#/components/parameters/PointId'
+      x-user-flow-scenarios:
+      - 1
+  /points/{point_id}/books:
+    get:
+      operationId: listPointBooks
+      summary: Посмотреть книги на точке
+      tags:
+      - Каталог
+      responses:
+        '200':
+          description: Успешный ответ.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PointBooksPage'
+              example:
+                items:
+                - book:
+                    id: 22222222-2222-4222-8222-222222222222
+                    version: 1
+                    title: Маленький принц
+                    author: Антуан де Сент-Экзюпери
+                    photo:
+                      id: 33333333-3333-4333-8333-333333333333
+                      purpose: book_photo
+                      url: /api/v1/images/33333333-3333-4333-8333-333333333333
+                      media_type: image/jpeg
+                      size_bytes: 125000
+                      uploaded_at: '2026-11-26T09:00:00Z'
+                    created_at: '2026-11-26T09:00:00Z'
+                    updated_at: '2026-11-26T09:00:00Z'
+                  stock:
+                    point_id: 11111111-1111-4111-8111-111111111111
+                    book_id: 22222222-2222-4222-8222-222222222222
+                    quantity: 3
+                    version: 3
+                    last_verified_at: '2026-11-26T09:00:00Z'
+                  possible_absence:
+                    pending_reports_count: 0
+                    last_reported_at: null
+                next_cursor: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+      security: []
+      description: Возвращает подтверждённое количество, время проверки и отдельное предупреждение по необработанным
+        сообщениям об отсутствии.
+      parameters:
+      - $ref: '#/components/parameters/PointId'
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/AvailableOnly'
+      x-user-flow-scenarios:
+      - 1
+  /points/{point_id}/books/{book_id}:
+    get:
+      operationId: getBookAtPoint
+      summary: Посмотреть книгу и её наличие на точке
+      tags:
+      - Каталог
+      responses:
+        '200':
+          description: Успешный ответ.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BookAtPoint'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+      security: []
+      description: Возвращает существующую запись и при quantity=0, чтобы обновить открытую карточку. Если книга
+        никогда не учитывалась на точке, возвращает 404.
+      parameters:
+      - $ref: '#/components/parameters/PointId'
+      - $ref: '#/components/parameters/BookId'
+      x-user-flow-scenarios:
+      - 1
+      - 3
+      - 4
+  /books:
+    get:
+      operationId: listBooks
+      summary: Посмотреть общий каталог книг
+      tags:
+      - Каталог
+      responses:
+        '200':
+          description: Успешный ответ.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BooksPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+      security: []
+      description: Общий каталог для выбора уже существующего описания при добавлении книги на точку. Полнотекстовый
+        поиск отложен за пределы первой версии.
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      x-user-flow-scenarios:
+      - 5
+      - 6
+      - 9
+  /books/{book_id}:
+    get:
+      operationId: getBook
+      summary: Посмотреть описание книги
+      tags:
+      - Каталог
+      responses:
+        '200':
+          description: Успешный ответ.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Book'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+      security: []
+      parameters:
+      - $ref: '#/components/parameters/BookId'
+      x-user-flow-scenarios:
+      - 1
+      - 5
+      - 6
+      - 9
+  /books/{book_id}/points:
+    get:
+      operationId: listBookPlacements
+      summary: Посмотреть наличие книги на разных точках
+      tags:
+      - Каталог
+      responses:
+        '200':
+          description: Успешный ответ.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BookPlacementsPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+      security: []
+      description: Включает временно закрытые точки с их статусом. Администратор может использовать список перед
+        удалением описания книги.
+      parameters:
+      - $ref: '#/components/parameters/BookId'
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/AvailableOnly'
+      x-user-flow-scenarios:
+      - 1
+      - 12
+  /reports:
+    post:
+      operationId: createReport
+      summary: Сообщить об изменении на полке или предложить новую книгу
+      tags:
+      - Сообщения
+      responses:
+        '201':
+          description: Сообщение сохранено и поставлено на проверку.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Report'
+              example:
+                id: 66666666-6666-4666-8666-666666666666
+                version: 1
+                status: pending
+                submitted_by: 44444444-4444-4444-8444-444444444444
+                submitted_at: '2026-11-26T09:00:00Z'
+                submission:
+                  type: book_taken
+                  point_id: 11111111-1111-4111-8111-111111111111
+                  book_id: 22222222-2222-4222-8222-222222222222
+                book_snapshot:
+                  id: 22222222-2222-4222-8222-222222222222
+                  title: Маленький принц
+                  author: Антуан де Сент-Экзюпери
+                point_snapshot:
+                  id: 11111111-1111-4111-8111-111111111111
+                  name: НГТУ, 6 корпус
+                  address: Адрес корпуса — уточнить перед запуском
+                resolution: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/RateLimiterUnavailable'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      description: 'Пять типов: book_taken, book_brought, book_missing, new_book, shelf_photo. Сервер сохраняет
+        сообщение со status=pending, автором и временем отправки; подтверждённое наличие не меняется. Только book_missing
+        немедленно влияет на possible_absence. Для book_taken и book_missing нужна существующая запись книги на
+        точке, но quantity=0 не блокирует сообщение. Для book_brought достаточно описания в общем каталоге: запись
+        наличия на точке может отсутствовать. Все указанные точки и книги должны существовать, изображения — быть
+        доступны автору и соответствовать назначению. Автор определяется по сессии и не передаётся в теле. Новое
+        описание остаётся предложением до проверки администратором.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReportCreateRequest'
+            examples:
+              book_taken:
+                value:
+                  type: book_taken
+                  point_id: 11111111-1111-4111-8111-111111111111
+                  book_id: 22222222-2222-4222-8222-222222222222
+              book_brought:
+                value:
+                  type: book_brought
+                  point_id: 11111111-1111-4111-8111-111111111111
+                  book_id: 22222222-2222-4222-8222-222222222222
+              book_missing:
+                value:
+                  type: book_missing
+                  point_id: 11111111-1111-4111-8111-111111111111
+                  book_id: 22222222-2222-4222-8222-222222222222
+              new_book:
+                value:
+                  type: new_book
+                  title: Маленький принц
+                  author: Антуан де Сент-Экзюпери
+                  photo_id: 33333333-3333-4333-8333-333333333333
+                  point_id: 11111111-1111-4111-8111-111111111111
+              shelf_photo:
+                value:
+                  type: shelf_photo
+                  point_id: 11111111-1111-4111-8111-111111111111
+                  photo_id: 77777777-7777-4777-8777-777777777777
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/CookieOrigin'
+      x-user-flow-scenarios:
+      - 3
+      - 4
+      - 5
+      - 6
+      - 7
+      security:
+      - bearerAuth: []
+      - cookieAuth: []
+        csrfToken: []
+      x-cookie-csrf-required: true
+  /admin/points:
+    post:
+      operationId: createPoint
+      summary: Добавить партнерскую точку
+      tags:
+      - 'Админка: точки'
+      responses:
+        '201':
+          description: Успешный ответ.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Point'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+      x-required-role: admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PointCreateRequest'
+      x-user-flow-scenarios:
+      - 8
+      security:
+      - bearerAuth: []
+      - cookieAuth: []
+        csrfToken: []
+      parameters:
+      - $ref: '#/components/parameters/CookieOrigin'
+      x-cookie-csrf-required: true
+  /admin/points/{point_id}:
+    put:
+      operationId: updatePoint
+      summary: Изменить точку или временно закрыть её
+      tags:
+      - 'Админка: точки'
+      responses:
+        '200':
+          description: Успешный ответ.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Point'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+      x-required-role: admin
+      description: Меняет информацию о точке и статус. Закрытие не удаляет книги и остатки. Версия должна совпадать
+        с текущей.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PointUpdateRequest'
+      parameters:
+      - $ref: '#/components/parameters/PointId'
+      - $ref: '#/components/parameters/CookieOrigin'
+      x-user-flow-scenarios:
+      - 8
+      security:
+      - bearerAuth: []
+      - cookieAuth: []
+        csrfToken: []
+      x-cookie-csrf-required: true
+  /admin/books:
+    post:
+      operationId: createBook
+      summary: Добавить описание книги в общий каталог
+      tags:
+      - 'Админка: каталог'
+      responses:
+        '201':
+          description: Успешный ответ.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Book'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+      x-required-role: admin
+      description: Перед созданием проверить существующий каталог. Для предложения new_book созданный или существующий
+        book_id затем передаётся в обработку сообщения.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BookCreateRequest'
+      x-user-flow-scenarios:
+      - 9
+      - 11
+      security:
+      - bearerAuth: []
+      - cookieAuth: []
+        csrfToken: []
+      parameters:
+      - $ref: '#/components/parameters/CookieOrigin'
+      x-cookie-csrf-required: true
+  /admin/books/{book_id}:
+    put:
+      operationId: updateBook
+      summary: Отредактировать описание книги
+      tags:
+      - 'Админка: каталог'
+      responses:
+        '200':
+          description: Успешный ответ.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Book'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+      x-required-role: admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BookUpdateRequest'
+      parameters:
+      - $ref: '#/components/parameters/BookId'
+      - $ref: '#/components/parameters/CookieOrigin'
+      x-user-flow-scenarios:
+      - 9
+      security:
+      - bearerAuth: []
+      - cookieAuth: []
+        csrfToken: []
+      x-cookie-csrf-required: true
+    delete:
+      operationId: deleteBook
+      summary: Удалить описание книги из общего каталога
+      tags:
+      - 'Админка: каталог'
+      responses:
+        '204':
+          description: Операция выполнена; тело ответа отсутствует.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+      x-required-role: admin
+      description: Проверка версии и отсутствия положительных остатков выполняется атомарно с удалением. Если хотя
+        бы на одной точке quantity>0, возвращается 409 BOOK_IN_USE. После удаления книга скрыта из публичного каталога
+        и списков наличия, новые сообщения и остатки по ней запрещены. История сообщений, снимки описания и результаты
+        обработки сохраняются. Для снятия книги только с одной точки использовать обновление её количества до нуля.
+      parameters:
+      - $ref: '#/components/parameters/BookId'
+      - $ref: '#/components/parameters/ExpectedVersion'
+      - $ref: '#/components/parameters/CookieOrigin'
+      x-user-flow-scenarios:
+      - 12
+      security:
+      - bearerAuth: []
+      - cookieAuth: []
+        csrfToken: []
+      x-cookie-csrf-required: true
+  /admin/points/{point_id}/books:
+    get:
+      operationId: listPointInventory
+      summary: Посмотреть все учтённые книги точки, включая нулевые остатки
+      tags:
+      - 'Админка: наличие'
+      responses:
+        '200':
+          description: Успешный ответ.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PointBooksPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+      x-required-role: admin
+      parameters:
+      - $ref: '#/components/parameters/PointId'
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      x-user-flow-scenarios:
+      - 10
+      - 11
+      - 12
+  /admin/points/{point_id}/books/{book_id}:
+    put:
+      operationId: verifyPointBook
+      summary: Подтвердить количество книги или убрать её из доступных на точке
+      tags:
+      - 'Админка: наличие'
+      responses:
+        '200':
+          description: Существующее наличие обновлено и подтверждено.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InventoryState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+        '201':
+          description: Ранее не существовавшая пара точка–книга создана и подтверждена.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InventoryState'
+      x-required-role: admin
+      description: 'Создаёт или обновляет наличие по существующим точке и книге, устанавливая абсолютное quantity.
+        expected_version=0 — только если пары ещё нет; иначе нужна её текущая версия. Даже при неизменном количестве
+        это подтверждение проверки: сервер увеличивает version и обновляет last_verified_at. quantity=0 снимает
+        книгу с доступных на этой точке, сохраняя описание и наличие на других точках. Сама операция не обрабатывает
+        пользовательские сообщения: для согласованного обновления и закрытия сообщения использовать POST /admin/reports/{report_id}/process.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InventoryUpdateRequest'
+      parameters:
+      - $ref: '#/components/parameters/PointId'
+      - $ref: '#/components/parameters/BookId'
+      - $ref: '#/components/parameters/CookieOrigin'
+      x-user-flow-scenarios:
+      - 10
+      - 12
+      security:
+      - bearerAuth: []
+      - cookieAuth: []
+        csrfToken: []
+      x-cookie-csrf-required: true
+  /admin/reports:
+    get:
+      operationId: listReports
+      summary: Посмотреть сообщения пользователей
+      tags:
+      - 'Админка: сообщения'
+      responses:
+        '200':
+          description: Успешный ответ.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportsPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+      x-required-role: admin
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      - name: status
+        in: query
+        schema:
+          type: string
+          enum:
+          - pending
+          - processed
+          default: pending
+        description: По умолчанию необработанные сообщения.
+      - name: type
+        in: query
+        schema:
+          $ref: '#/components/schemas/ReportType'
+        description: Тип сообщения.
+      - name: point_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+        description: Обязательная точка из исходного сообщения.
+      - name: book_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+        description: Книга из исходного сообщения book_taken, book_brought или book_missing.
+      x-user-flow-scenarios:
+      - 11
+  /admin/reports/{report_id}:
+    get:
+      operationId: getReport
+      summary: Посмотреть сообщение, фотографию и результат обработки
+      tags:
+      - 'Админка: сообщения'
+      responses:
+        '200':
+          description: Успешный ответ.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Report'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+      x-required-role: admin
+      description: Изображение из submission.photo_id просматривается через GET /images/{image_id} с токеном администратора.
+      parameters:
+      - $ref: '#/components/parameters/ReportId'
+      x-user-flow-scenarios:
+      - 11
+  /admin/reports/{report_id}/process:
+    post:
+      operationId: processReport
+      summary: Обработать сообщение и сохранить проверенные изменения
+      tags:
+      - 'Админка: сообщения'
+      responses:
+        '200':
+          description: Успешный ответ.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Report'
+              example:
+                id: 66666666-6666-4666-8666-666666666666
+                version: 2
+                status: processed
+                submitted_by: 44444444-4444-4444-8444-444444444444
+                submitted_at: '2026-11-26T09:00:00Z'
+                submission:
+                  type: book_taken
+                  point_id: 11111111-1111-4111-8111-111111111111
+                  book_id: 22222222-2222-4222-8222-222222222222
+                book_snapshot:
+                  id: 22222222-2222-4222-8222-222222222222
+                  title: Маленький принц
+                  author: Антуан де Сент-Экзюпери
+                point_snapshot:
+                  id: 11111111-1111-4111-8111-111111111111
+                  name: НГТУ, 6 корпус
+                  address: Адрес корпуса — уточнить перед запуском
+                resolution:
+                  decision: confirmed
+                  note: Проверено наличие двух экземпляров.
+                  catalog_book_id: null
+                  inventory_updates:
+                  - point_id: 11111111-1111-4111-8111-111111111111
+                    book_id: 22222222-2222-4222-8222-222222222222
+                    quantity: 2
+                    version: 4
+                    last_verified_at: '2026-11-26T10:00:00Z'
+                  processed_at: '2026-11-26T10:00:00Z'
+                  processed_by: 55555555-5555-4555-8555-555555555555
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+      x-required-role: admin
+      description: Атомарно проверяет версию pending-сообщения и версии всех inventory_updates, сохраняет абсолютные
+        количества на точке исходного сообщения, обновляет время подтверждения только у перечисленных книг и переводит
+        сообщение в processed. Ошибка любой проверки отменяет всю операцию. Повторяющиеся book_id запрещены. confirmed
+        означает, что информация проверена; inventory_updates можно не передавать, если изменение уже учтено. Для
+        new_book при confirmed обязателен catalog_book_id существующего опубликованного описания; для других типов
+        он запрещён. Для new_book point_id обязателен, книга уже на полке этой точки. dismissed не меняет наличие и требует
+        пояснения. Если данных недостаточно, endpoint не вызывается и сообщение остаётся pending. После обработки
+        book_missing предупреждение по этому сообщению снимается; другие необработанные сообщения продолжают учитываться.
+        Повтор обработки с новым ключом даёт 409 REPORT_ALREADY_PROCESSED. Повтор с исходным Idempotency-Key в пределах
+        срока хранения возвращает сохранённый успешный ответ.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReportProcessRequest'
+            examples:
+              confirmed_with_inventory:
+                value:
+                  decision: confirmed
+                  expected_version: 1
+                  note: Проверено наличие двух экземпляров.
+                  inventory_updates:
+                  - book_id: 22222222-2222-4222-8222-222222222222
+                    expected_version: 3
+                    quantity: 2
+              already_accounted:
+                value:
+                  decision: confirmed
+                  expected_version: 1
+                  note: Изменение учтено при сверке полки.
+              new_book:
+                value:
+                  decision: confirmed
+                  expected_version: 1
+                  catalog_book_id: 22222222-2222-4222-8222-222222222222
+                  inventory_updates:
+                  - book_id: 22222222-2222-4222-8222-222222222222
+                    expected_version: 0
+                    quantity: 1
+              dismissed:
+                value:
+                  decision: dismissed
+                  expected_version: 1
+                  note: Повторное сообщение об уже учтённом изменении.
+      parameters:
+      - $ref: '#/components/parameters/ReportId'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/CookieOrigin'
+      x-user-flow-scenarios:
+      - 11
+      security:
+      - bearerAuth: []
+      - cookieAuth: []
+        csrfToken: []
+      x-cookie-csrf-required: true
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Собственный access token из /auth/yandex или /auth/refresh. Токен Яндекса сюда не передаётся.
+        Права администратора проверяются сервером.
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: __Host-listai_access
+      description: 'Собственный access token веб-сессии. Cookie: HttpOnly; Secure; SameSite=Lax; Path=/; без Domain.
+        Не передаётся в JSON или JavaScript. Для изменяющих запросов дополнительно нужны CSRF-токен и проверенный
+        Origin.'
+    webRefreshCookie:
+      type: apiKey
+      in: cookie
+      name: __Secure-listai_refresh
+      description: Refresh token веб-сессии. HttpOnly; Secure; SameSite=Lax; Path=/api/v1/auth/web; без Domain.
+        Используется только веб-эндпоинтами. На обычных API-запросах не заменяет access-cookie. При обновлении ротируется.
+    webLoginCookie:
+      type: apiKey
+      in: cookie
+      name: __Host-listai_login
+      description: Анонимный контекст защиты входа от CSRF. Выдаётся GET /auth/web/csrf до авторизации. HttpOnly;
+        Secure; SameSite=Lax; Path=/; без Domain; Max-Age=600. Не авторизует API. После успешного входа удаляется.
+    csrfToken:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token
+      description: CSRF-токен из WebCsrfResponse или WebSession, связанный с текущей веб-сессией либо анонимным
+        login-cookie. Обязателен для cookie-аутентифицированных POST/PUT/PATCH/DELETE, включая вход, обновление
+        и выход. Сам по себе не авторизует запрос. Bearer-клиенты общих API-операций освобождены от этой проверки.
+  parameters:
+    Limit:
+      name: limit
+      in: query
+      description: Размер страницы.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    Cursor:
+      name: cursor
+      in: query
+      description: Непрозрачный next_cursor предыдущей страницы. Связан с набором фильтров; изменение фильтров требует
+        начать список заново.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 2048
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: 'UUID одной попытки действия. Для повтора после сетевой ошибки использовать тот же ключ и тело.
+        Область ключа: пользователь + HTTP-метод + полный путь. Сервер хранит успешный ответ не менее 24 часов и
+        повторяет его без побочных эффектов. Тот же ключ с другим телом: 409 IDEMPOTENCY_CONFLICT. Проверка повтора
+        предшествует проверке изменившейся версии ресурса. После 24 часов клиент не должен считать ключ защитой
+        от повторной отправки.'
+      schema:
+        type: string
+        format: uuid
+    AvailableOnly:
+      name: available_only
+      in: query
+      description: true — только quantity>0. Предупреждение о возможном отсутствии не меняет этот фильтр. false
+        — включая подтверждённые нулевые остатки.
+      schema:
+        type: boolean
+        default: true
+    ExpectedVersion:
+      name: expected_version
+      in: query
+      required: true
+      description: Текущая версия описания книги перед удалением.
+      schema:
+        type: integer
+        minimum: 1
+        description: Версия ресурса. Увеличивается при каждом изменении.
+    PointId:
+      name: point_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    BookId:
+      name: book_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ImageId:
+      name: image_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ReportId:
+      name: report_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    WebOrigin:
+      name: Origin
+      in: header
+      required: true
+      description: Браузер устанавливает автоматически. Должен точно совпадать с настроенным WEB_ORIGIN (схема,
+        хост и порт). Отсутствующий, null или посторонний Origin даёт 403 ORIGIN_NOT_ALLOWED.
+      schema:
+        type: string
+        format: uri
+      example: https://listai.example
+    CookieOrigin:
+      name: Origin
+      in: header
+      required: false
+      description: Обязателен при cookie-аутентификации изменяющего запроса; должен точно совпадать с WEB_ORIGIN.
+        При Bearer-аутентификации не обязателен. Браузер выставляет заголовок сам.
+      schema:
+        type: string
+        format: uri
+      example: https://listai.example
+  headers:
+    NoStore:
+      description: Не кешировать ответ.
+      schema:
+        type: string
+        const: no-store
+    RetryAfter:
+      description: Минимальное время до повторной попытки, в секундах.
+      schema:
+        type: string
+        pattern: ^[0-9]+$
+    WebLoginCookies:
+      description: 'Три отдельных поля Set-Cookie: access, refresh и удаление анонимного login-контекста. Массив
+        моделирует повторяющийся заголовок; значения нельзя объединять запятыми. Max-Age access/refresh совпадает
+        с expires_in/refresh_expires_in в JSON. Domain отсутствует.'
+      schema:
+        type: array
+        items:
+          type: string
+        minItems: 3
+        maxItems: 3
+      example:
+      - __Host-listai_access=example_web_access_token; Path=/; Max-Age=900; HttpOnly; Secure; SameSite=Lax
+      - __Secure-listai_refresh=example_web_refresh_token; Path=/api/v1/auth/web; Max-Age=2592000; HttpOnly; Secure;
+        SameSite=Lax
+      - __Host-listai_login=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax
+    WebSessionCookies:
+      description: Два отдельных поля Set-Cookie для новых access и refresh. Не объединять запятыми. Max-Age берётся
+        из ответа WebSession; флаги и пути сохраняются.
+      schema:
+        type: array
+        items:
+          type: string
+        minItems: 2
+        maxItems: 2
+      example:
+      - __Host-listai_access=example_web_access_token; Path=/; Max-Age=900; HttpOnly; Secure; SameSite=Lax
+      - __Secure-listai_refresh=example_web_refresh_token; Path=/api/v1/auth/web; Max-Age=2592000; HttpOnly; Secure;
+        SameSite=Lax
+    WebLoginContextCookie:
+      description: Выдаётся для анонимного login-контекста при отсутствии действующего контекста. При доступной
+        веб-сессии этот заголовок не требуется. Не является сессионной авторизацией.
+      schema:
+        type: string
+      example: __Host-listai_login=example_anonymous_context; Path=/; Max-Age=600; HttpOnly; Secure; SameSite=Lax
+    ClearWebCookies:
+      description: Три отдельных Set-Cookie с Max-Age=0 для удаления access, refresh и login-контекста. Имена, Path
+        и отсутствие Domain должны совпадать с установленными cookie. Не объединять запятыми.
+      schema:
+        type: array
+        items:
+          type: string
+        minItems: 3
+        maxItems: 3
+      example:
+      - __Host-listai_access=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax
+      - __Secure-listai_refresh=; Path=/api/v1/auth/web; Max-Age=0; HttpOnly; Secure; SameSite=Lax
+      - __Host-listai_login=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax
+  responses:
+    BadRequest:
+      description: 'Некорректный JSON или курсор: BAD_REQUEST, INVALID_CURSOR.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: BAD_REQUEST
+            message: Некорректный JSON или курсор
+            request_id: req_example_001
+    Unauthorized:
+      description: 'Нет действующей собственной сессии: UNAUTHENTICATED.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: UNAUTHENTICATED
+            message: Нет действующей собственной сессии
+            request_id: req_example_001
+    Forbidden:
+      description: 'Недостаточно прав: FORBIDDEN. Все /admin/* требуют role=admin. При cookie-аутентификации изменяющего
+        запроса также возможны CSRF_FAILED и ORIGIN_NOT_ALLOWED.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: FORBIDDEN
+            message: Недостаточно прав
+            request_id: req_example_001
+    NotFound:
+      description: 'Ресурс не найден, удалён или недоступен текущему пользователю: NOT_FOUND.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: NOT_FOUND
+            message: Ресурс не найден, удалён или недоступен текущему пользователю
+            request_id: req_example_001
+    Conflict:
+      description: 'Конфликт: VERSION_CONFLICT, IDEMPOTENCY_CONFLICT, REPORT_ALREADY_PROCESSED или BOOK_IN_USE.
+        При конфликте версий получить актуальное состояние и повторить осознанно с новым Idempotency-Key. При BOOK_IN_USE
+        сначала проверить и обнулить положительные остатки.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: VERSION_CONFLICT
+            message: Конфликт
+            request_id: req_example_001
+    ValidationError:
+      description: 'Ошибка полей или связей: VALIDATION_ERROR, INVALID_REFERENCE, INVALID_IMAGE_PURPOSE. Несуществующие
+        связанные ID также возвращают INVALID_REFERENCE.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: VALIDATION_ERROR
+            message: Ошибка полей или связей
+            request_id: req_example_001
+    PayloadTooLarge:
+      description: 'Файл больше 10 MiB или multipart-запрос больше 12 MiB: UPLOAD_TOO_LARGE.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: UPLOAD_TOO_LARGE
+            message: Файл больше 10 MiB
+            request_id: req_example_001
+    UnsupportedMediaType:
+      description: 'Неподдерживаемый формат тела или изображения, повреждённый файл или более 25 000 000 пикселей:
+        UNSUPPORTED_MEDIA_TYPE.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: UNSUPPORTED_MEDIA_TYPE
+            message: Неподдерживаемый формат тела или изображения
+            request_id: req_example_001
+    TooManyRequests:
+      description: 'Слишком много запросов: RATE_LIMITED.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: RATE_LIMITED
+            message: Слишком много запросов
+            request_id: req_example_001
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+    RateLimiterUnavailable:
+      description: 'Ограничитель Redis недоступен: RATE_LIMITER_UNAVAILABLE. Операция не выполняется.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: RATE_LIMITER_UNAVAILABLE
+            message: Ограничитель запросов недоступен.
+            request_id: req_example_001
+    UnexpectedError:
+      description: 'Внутренняя ошибка: INTERNAL_ERROR. Технические подробности и токены в ответ не включаются.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: INTERNAL_ERROR
+            message: Внутренняя ошибка
+            request_id: req_example_001
+    WebForbidden:
+      description: 'CSRF_FAILED: X-CSRF-Token отсутствует, истёк или не соответствует контексту/сессии. ORIGIN_NOT_ALLOWED:
+        Origin отсутствует, равен null или не совпадает с WEB_ORIGIN. Проверки выполняются до входа, ротации, отзыва
+        сессии или бизнес-операции.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            csrf:
+              value:
+                code: CSRF_FAILED
+                message: Не удалось проверить CSRF-токен.
+                request_id: req_example_001
+            origin:
+              value:
+                code: ORIGIN_NOT_ALLOWED
+                message: Недопустимый источник запроса.
+                request_id: req_example_001
+    WebUnauthorized:
+      description: 'UNAUTHENTICATED: веб-сессия отсутствует, истекла или отозвана. INVALID_REFRESH_TOKEN: refresh-cookie
+        недействителен или уже использован. Ошибка не устанавливает и не удаляет cookie, чтобы не перезаписать результат
+        параллельного обновления.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: UNAUTHENTICATED
+            message: Требуется вход.
+            request_id: req_example_001
+  schemas:
+    Error:
+      type: object
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+          description: Стабильный машинный код ошибки.
+          minLength: 1
+        message:
+          type: string
+          description: Описание ошибки для человека.
+          minLength: 1
+        request_id:
+          type: string
+          minLength: 1
+        details:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              field:
+                type: string
+                description: Поле запроса, например inventory_updates[0].quantity.
+              message:
+                type: string
+                minLength: 1
+            required:
+            - field
+            - message
+      required:
+      - code
+      - message
+      - request_id
+    User:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        role:
+          type: string
+          enum:
+          - user
+          - admin
+      required:
+      - id
+      - display_name
+      - role
+    YandexLoginRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        access_token:
+          type: string
+          description: OAuth-токен Яндекса, полученный мобильным LoginSDK. JWT LoginSDK здесь не принимается.
+          minLength: 1
+          maxLength: 8192
+          writeOnly: true
+      required:
+      - access_token
+    RefreshTokenRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        refresh_token:
+          type: string
+          minLength: 1
+          maxLength: 8192
+          writeOnly: true
+      required:
+      - refresh_token
+    TokenPair:
+      type: object
+      additionalProperties: false
+      properties:
+        access_token:
+          type: string
+          minLength: 1
+        refresh_token:
+          type: string
+          minLength: 1
+        token_type:
+          type: string
+          const: Bearer
+        expires_in:
+          type: integer
+          minimum: 1
+          description: Срок действия собственного access token в секундах.
+        refresh_expires_in:
+          type: integer
+          minimum: 1
+          description: Срок действия нового refresh token в секундах.
+        user:
+          $ref: '#/components/schemas/User'
+      required:
+      - access_token
+      - refresh_token
+      - token_type
+      - expires_in
+      - refresh_expires_in
+      - user
+      examples:
+      - access_token: example_service_access_token
+        refresh_token: example_service_refresh_token
+        token_type: Bearer
+        expires_in: 900
+        refresh_expires_in: 2592000
+        user:
+          id: 44444444-4444-4444-8444-444444444444
+          display_name: Читатель
+          role: user
+    ImagePurpose:
+      type: string
+      enum:
+      - book_photo
+      - point_photo
+      - shelf_photo
+    Image:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        purpose:
+          $ref: '#/components/schemas/ImagePurpose'
+        url:
+          type: string
+          description: Относительный URL GET /images/{image_id}. Неопубликованный файл требует Bearer-токен или
+            действующий access-cookie владельца либо администратора.
+          format: uri-reference
+        media_type:
+          type: string
+          enum:
+          - image/jpeg
+          - image/png
+          - image/webp
+        size_bytes:
+          type: integer
+          minimum: 1
+          maximum: 10485760
+        uploaded_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - purpose
+      - url
+      - media_type
+      - size_bytes
+      - uploaded_at
+      examples:
+      - id: 33333333-3333-4333-8333-333333333333
+        purpose: book_photo
+        url: /api/v1/images/33333333-3333-4333-8333-333333333333
+        media_type: image/jpeg
+        size_bytes: 125000
+        uploaded_at: '2026-11-26T09:00:00Z'
+    ImageUploadRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        purpose:
+          $ref: '#/components/schemas/ImagePurpose'
+        file:
+          type: string
+          description: Один JPEG, PNG или WebP, не более 10 MiB. Содержимое проверяется сервером независимо от имени
+            и Content-Type. После распаковки допускается не более 25 000 000 пикселей, чтобы ограничить расход памяти.
+          x-max-pixels: 25000000
+          format: binary
+      required:
+      - purpose
+      - file
+    PointCreateRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        address:
+          type: string
+          minLength: 1
+          maxLength: 500
+          pattern: \S
+        location_description:
+          type: string
+          minLength: 1
+          maxLength: 1000
+          pattern: \S
+        opening_hours:
+          type: string
+          description: Часы доступа в свободной форме, например Пн–Пт 09:00–18:00.
+          minLength: 1
+          maxLength: 1000
+          pattern: \S
+        status:
+          type: string
+          enum:
+          - active
+          - temporarily_closed
+        landmark:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 1000
+            pattern: \S
+          - type: 'null'
+        photo_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+      required:
+      - name
+      - address
+      - location_description
+      - opening_hours
+      - status
+      - landmark
+      - photo_id
+      description: Фото или ориентир обязательны. Для фото допустимо только изображение с purpose=point_photo.
+      allOf:
+      - anyOf:
+        - properties:
+            landmark:
+              type: string
+              minLength: 1
+              maxLength: 1000
+              pattern: \S
+          required:
+          - landmark
+        - properties:
+            photo_id:
+              type: string
+              format: uuid
+          required:
+          - photo_id
+    PointUpdateRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        expected_version:
+          type: integer
+          minimum: 1
+          description: Версия ресурса. Увеличивается при каждом изменении.
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        address:
+          type: string
+          minLength: 1
+          maxLength: 500
+          pattern: \S
+        location_description:
+          type: string
+          minLength: 1
+          maxLength: 1000
+          pattern: \S
+        opening_hours:
+          type: string
+          description: Часы доступа в свободной форме, например Пн–Пт 09:00–18:00.
+          minLength: 1
+          maxLength: 1000
+          pattern: \S
+        status:
+          type: string
+          enum:
+          - active
+          - temporarily_closed
+        landmark:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 1000
+            pattern: \S
+          - type: 'null'
+        photo_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+      required:
+      - expected_version
+      - name
+      - address
+      - location_description
+      - opening_hours
+      - status
+      - landmark
+      - photo_id
+      description: Полное новое состояние редактируемых полей. Все поля передаются явно; null очищает фото или ориентир.
+        Хотя бы одно из них должно остаться.
+      allOf:
+      - anyOf:
+        - properties:
+            landmark:
+              type: string
+              minLength: 1
+              maxLength: 1000
+              pattern: \S
+          required:
+          - landmark
+        - properties:
+            photo_id:
+              type: string
+              format: uuid
+          required:
+          - photo_id
+    Point:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        version:
+          type: integer
+          minimum: 1
+          description: Версия ресурса. Увеличивается при каждом изменении.
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        address:
+          type: string
+          minLength: 1
+          maxLength: 500
+          pattern: \S
+        location_description:
+          type: string
+          minLength: 1
+          maxLength: 1000
+          pattern: \S
+        opening_hours:
+          type: string
+          description: Часы доступа в свободной форме, например Пн–Пт 09:00–18:00.
+          minLength: 1
+          maxLength: 1000
+          pattern: \S
+        status:
+          type: string
+          enum:
+          - active
+          - temporarily_closed
+        landmark:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 1000
+            pattern: \S
+          - type: 'null'
+        photo:
+          anyOf:
+          - $ref: '#/components/schemas/Image'
+          - type: 'null'
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - version
+      - name
+      - address
+      - location_description
+      - opening_hours
+      - status
+      - landmark
+      - photo
+      - created_at
+      - updated_at
+      allOf:
+      - anyOf:
+        - properties:
+            landmark:
+              type: string
+              minLength: 1
+              maxLength: 1000
+              pattern: \S
+        - properties:
+            photo:
+              $ref: '#/components/schemas/Image'
+      examples:
+      - id: 11111111-1111-4111-8111-111111111111
+        version: 1
+        name: НГТУ, 6 корпус
+        address: Адрес корпуса — уточнить перед запуском
+        location_description: Расположение шкафа — уточнить перед запуском
+        opening_hours: Часы доступа — уточнить перед запуском
+        status: active
+        landmark: Ориентир — уточнить перед запуском
+        photo: null
+        created_at: '2026-11-26T09:00:00Z'
+        updated_at: '2026-11-26T09:00:00Z'
+    BookCreateRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 500
+          pattern: \S
+        author:
+          type: string
+          minLength: 1
+          maxLength: 300
+          pattern: \S
+        photo_id:
+          type: string
+          format: uuid
+      required:
+      - title
+      - author
+      - photo_id
+      description: Описание в общем каталоге. Фото должно иметь purpose=book_photo. Наличие на точках не создаётся.
+    BookUpdateRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        expected_version:
+          type: integer
+          minimum: 1
+          description: Версия ресурса. Увеличивается при каждом изменении.
+        title:
+          type: string
+          minLength: 1
+          maxLength: 500
+          pattern: \S
+        author:
+          type: string
+          minLength: 1
+          maxLength: 300
+          pattern: \S
+        photo_id:
+          type: string
+          format: uuid
+      required:
+      - expected_version
+      - title
+      - author
+      - photo_id
+      description: Полное новое состояние редактируемых полей книги. Не изменяет количество на точках.
+    Book:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        version:
+          type: integer
+          minimum: 1
+          description: Версия ресурса. Увеличивается при каждом изменении.
+        title:
+          type: string
+          minLength: 1
+          maxLength: 500
+          pattern: \S
+        author:
+          type: string
+          minLength: 1
+          maxLength: 300
+          pattern: \S
+        photo:
+          $ref: '#/components/schemas/Image'
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - version
+      - title
+      - author
+      - photo
+      - created_at
+      - updated_at
+      examples:
+      - id: 22222222-2222-4222-8222-222222222222
+        version: 1
+        title: Маленький принц
+        author: Антуан де Сент-Экзюпери
+        photo:
+          id: 33333333-3333-4333-8333-333333333333
+          purpose: book_photo
+          url: /api/v1/images/33333333-3333-4333-8333-333333333333
+          media_type: image/jpeg
+          size_bytes: 125000
+          uploaded_at: '2026-11-26T09:00:00Z'
+        created_at: '2026-11-26T09:00:00Z'
+        updated_at: '2026-11-26T09:00:00Z'
+    PossibleAbsence:
+      type: object
+      additionalProperties: false
+      properties:
+        pending_reports_count:
+          type: integer
+          minimum: 0
+        last_reported_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+      required:
+      - pending_reports_count
+      - last_reported_at
+      description: Вычисляется по необработанным сообщениям book_missing для этой пары точка–книга.
+      allOf:
+      - if:
+          properties:
+            pending_reports_count:
+              const: 0
+        then:
+          properties:
+            last_reported_at:
+              type: 'null'
+        else:
+          properties:
+            last_reported_at:
+              type: string
+              format: date-time
+      examples:
+      - pending_reports_count: 0
+        last_reported_at: null
+    InventoryState:
+      type: object
+      additionalProperties: false
+      properties:
+        point_id:
+          type: string
+          format: uuid
+        book_id:
+          type: string
+          format: uuid
+        quantity:
+          type: integer
+          minimum: 0
+        version:
+          type: integer
+          minimum: 1
+          description: Версия ресурса. Увеличивается при каждом изменении.
+        last_verified_at:
+          type: string
+          format: date-time
+      required:
+      - point_id
+      - book_id
+      - quantity
+      - version
+      - last_verified_at
+      description: Подтверждённое администратором наличие. last_verified_at задаёт сервер в момент подтверждения.
+        Пользовательские сообщения не меняют quantity, version или last_verified_at. Запись с quantity=0 сохраняется,
+        поэтому её версия не сбрасывается при повторном появлении книги.
+      examples:
+      - point_id: 11111111-1111-4111-8111-111111111111
+        book_id: 22222222-2222-4222-8222-222222222222
+        quantity: 3
+        version: 3
+        last_verified_at: '2026-11-26T09:00:00Z'
+    BookAtPoint:
+      type: object
+      additionalProperties: false
+      properties:
+        book:
+          $ref: '#/components/schemas/Book'
+        stock:
+          $ref: '#/components/schemas/InventoryState'
+        possible_absence:
+          $ref: '#/components/schemas/PossibleAbsence'
+      required:
+      - book
+      - stock
+      - possible_absence
+    BookPlacement:
+      type: object
+      additionalProperties: false
+      properties:
+        point:
+          $ref: '#/components/schemas/Point'
+        stock:
+          $ref: '#/components/schemas/InventoryState'
+        possible_absence:
+          $ref: '#/components/schemas/PossibleAbsence'
+      required:
+      - point
+      - stock
+      - possible_absence
+    InventoryUpdateRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        expected_version:
+          type: integer
+          minimum: 0
+          description: Текущая версия записи. 0 допустим только для создания ранее не существовавшей пары точка–книга.
+        quantity:
+          type: integer
+          minimum: 0
+          description: Фактическое абсолютное количество, а не прибавление или вычитание. 0 убирает книгу из доступных
+            на этой точке.
+      required:
+      - expected_version
+      - quantity
+    ReportInventoryUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        book_id:
+          type: string
+          format: uuid
+        expected_version:
+          type: integer
+          minimum: 0
+          description: Текущая версия записи. 0 допустим только для создания ранее не существовавшей пары точка–книга.
+        quantity:
+          type: integer
+          minimum: 0
+      required:
+      - book_id
+      - expected_version
+      - quantity
+    ReportType:
+      type: string
+      enum:
+      - book_taken
+      - book_brought
+      - book_missing
+      - new_book
+      - shelf_photo
+    BookTakenReportRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        type:
+          type: string
+          const: book_taken
+        point_id:
+          type: string
+          format: uuid
+        book_id:
+          type: string
+          format: uuid
+      required:
+      - type
+      - point_id
+      - book_id
+      description: Пользователь уже забрал один экземпляр книги с точки.
+    BookBroughtReportRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        type:
+          type: string
+          const: book_brought
+        point_id:
+          type: string
+          format: uuid
+        book_id:
+          type: string
+          format: uuid
+      required:
+      - type
+      - point_id
+      - book_id
+      description: Пользователь уже положил один экземпляр книги на точку. Описание берётся из общего каталога.
+    BookMissingReportRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        type:
+          type: string
+          const: book_missing
+        point_id:
+          type: string
+          format: uuid
+        book_id:
+          type: string
+          format: uuid
+      required:
+      - type
+      - point_id
+      - book_id
+      description: Пользователь не нашёл указанную книгу на полке.
+    NewBookReportRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        type:
+          type: string
+          const: new_book
+        title:
+          type: string
+          minLength: 1
+          maxLength: 500
+          pattern: \S
+        author:
+          type: string
+          minLength: 1
+          maxLength: 300
+          pattern: \S
+        photo_id:
+          type: string
+          format: uuid
+        point_id:
+          type: string
+          format: uuid
+          description: Обязательная точка, на полку которой пользователь уже положил книгу.
+      required:
+      - type
+      - title
+      - author
+      - photo_id
+      - point_id
+      description: Книга уже оставлена на полке указанной точки. Название, автор и фото передаются на проверку.
+        Фото должно иметь purpose=book_photo; немедленной публикации в каталоге и изменения количества нет.
+    ShelfPhotoReportRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        type:
+          type: string
+          const: shelf_photo
+        point_id:
+          type: string
+          format: uuid
+        photo_id:
+          type: string
+          format: uuid
+      required:
+      - type
+      - point_id
+      - photo_id
+      description: Фото полки для ручной сверки. Изображение должно иметь purpose=shelf_photo.
+    ReportCreateRequest:
+      oneOf:
+      - $ref: '#/components/schemas/BookTakenReportRequest'
+      - $ref: '#/components/schemas/BookBroughtReportRequest'
+      - $ref: '#/components/schemas/BookMissingReportRequest'
+      - $ref: '#/components/schemas/NewBookReportRequest'
+      - $ref: '#/components/schemas/ShelfPhotoReportRequest'
+      discriminator:
+        propertyName: type
+        mapping:
+          book_taken: '#/components/schemas/BookTakenReportRequest'
+          book_brought: '#/components/schemas/BookBroughtReportRequest'
+          book_missing: '#/components/schemas/BookMissingReportRequest'
+          new_book: '#/components/schemas/NewBookReportRequest'
+          shelf_photo: '#/components/schemas/ShelfPhotoReportRequest'
+    ConfirmedReportRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        decision:
+          type: string
+          const: confirmed
+        expected_version:
+          type: integer
+          minimum: 1
+          description: Версия ресурса. Увеличивается при каждом изменении.
+        note:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          pattern: \S
+        catalog_book_id:
+          type: string
+          format: uuid
+          description: 'Обязательно при подтверждении new_book: ID существующей или предварительно созданной администратором
+            книги. Для других типов поле не передаётся.'
+        inventory_updates:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReportInventoryUpdate'
+          maxItems: 100
+          default: []
+          description: Проверенные абсолютные количества на обязательной точке из сообщения. book_id не повторяются. Можно не передавать, если изменение уже учтено. Непроверенные
+            книги не включаются.
+      required:
+      - decision
+      - expected_version
+    DismissedReportRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        decision:
+          type: string
+          const: dismissed
+        expected_version:
+          type: integer
+          minimum: 1
+          description: Версия ресурса. Увеличивается при каждом изменении.
+        note:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          pattern: \S
+      required:
+      - decision
+      - expected_version
+      - note
+      description: Сообщение ошибочное или дублирующее. Наличие и каталог этой операцией не изменяются.
+    ReportProcessRequest:
+      oneOf:
+      - $ref: '#/components/schemas/ConfirmedReportRequest'
+      - $ref: '#/components/schemas/DismissedReportRequest'
+      discriminator:
+        propertyName: decision
+        mapping:
+          confirmed: '#/components/schemas/ConfirmedReportRequest'
+          dismissed: '#/components/schemas/DismissedReportRequest'
+    ReportResolution:
+      type: object
+      additionalProperties: false
+      properties:
+        decision:
+          type: string
+          enum:
+          - confirmed
+          - dismissed
+        note:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 2000
+            pattern: \S
+          - type: 'null'
+        catalog_book_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+        inventory_updates:
+          type: array
+          items:
+            $ref: '#/components/schemas/InventoryState'
+        processed_at:
+          type: string
+          format: date-time
+        processed_by:
+          type: string
+          format: uuid
+      required:
+      - decision
+      - note
+      - catalog_book_id
+      - inventory_updates
+      - processed_at
+      - processed_by
+      allOf:
+      - if:
+          properties:
+            decision:
+              const: dismissed
+        then:
+          properties:
+            note:
+              type: string
+              minLength: 1
+              maxLength: 2000
+              pattern: \S
+            catalog_book_id:
+              type: 'null'
+            inventory_updates:
+              maxItems: 0
+    ReportBookSnapshot:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+          minLength: 1
+          maxLength: 500
+          pattern: \S
+        author:
+          type: string
+          minLength: 1
+          maxLength: 300
+          pattern: \S
+      required:
+      - id
+      - title
+      - author
+    ReportPointSnapshot:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        address:
+          type: string
+          minLength: 1
+          maxLength: 500
+          pattern: \S
+      required:
+      - id
+      - name
+      - address
+    Report:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        version:
+          type: integer
+          minimum: 1
+          description: Версия ресурса. Увеличивается при каждом изменении.
+        status:
+          type: string
+          enum:
+          - pending
+          - processed
+        submitted_by:
+          type: string
+          format: uuid
+        submitted_at:
+          type: string
+          format: date-time
+        submission:
+          $ref: '#/components/schemas/ReportCreateRequest'
+        book_snapshot:
+          anyOf:
+          - $ref: '#/components/schemas/ReportBookSnapshot'
+          - type: 'null'
+        point_snapshot:
+          anyOf:
+          - $ref: '#/components/schemas/ReportPointSnapshot'
+          - type: 'null'
+        resolution:
+          anyOf:
+          - $ref: '#/components/schemas/ReportResolution'
+          - type: 'null'
+      required:
+      - id
+      - version
+      - status
+      - submitted_by
+      - submitted_at
+      - submission
+      - book_snapshot
+      - point_snapshot
+      - resolution
+      description: Исходное сообщение неизменно. Снимки названия книги и точки сохраняются на момент отправки и
+        позволяют обработать сообщение после редактирования или удаления описания. Для new_book book_snapshot=null;
+        point_snapshot содержит выбранную точку, на которой уже оставлена новая книга.
+      allOf:
+      - if:
+          properties:
+            status:
+              const: pending
+        then:
+          properties:
+            resolution:
+              type: 'null'
+        else:
+          properties:
+            resolution:
+              $ref: '#/components/schemas/ReportResolution'
+      examples:
+      - id: 66666666-6666-4666-8666-666666666666
+        version: 1
+        status: pending
+        submitted_by: 44444444-4444-4444-8444-444444444444
+        submitted_at: '2026-11-26T09:00:00Z'
+        submission:
+          type: book_taken
+          point_id: 11111111-1111-4111-8111-111111111111
+          book_id: 22222222-2222-4222-8222-222222222222
+        book_snapshot:
+          id: 22222222-2222-4222-8222-222222222222
+          title: Маленький принц
+          author: Антуан де Сент-Экзюпери
+        point_snapshot:
+          id: 11111111-1111-4111-8111-111111111111
+          name: НГТУ, 6 корпус
+          address: Адрес корпуса — уточнить перед запуском
+        resolution: null
+    PointsPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Point'
+        next_cursor:
+          anyOf:
+          - type: string
+            minLength: 1
+          - type: 'null'
+      required:
+      - items
+      - next_cursor
+      description: 'Пустой результат: items=[]. Конец списка: next_cursor=null.'
+    BooksPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Book'
+        next_cursor:
+          anyOf:
+          - type: string
+            minLength: 1
+          - type: 'null'
+      required:
+      - items
+      - next_cursor
+      description: 'Пустой результат: items=[]. Конец списка: next_cursor=null.'
+    PointBooksPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/BookAtPoint'
+        next_cursor:
+          anyOf:
+          - type: string
+            minLength: 1
+          - type: 'null'
+      required:
+      - items
+      - next_cursor
+      description: 'Пустой результат: items=[]. Конец списка: next_cursor=null.'
+    BookPlacementsPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/BookPlacement'
+        next_cursor:
+          anyOf:
+          - type: string
+            minLength: 1
+          - type: 'null'
+      required:
+      - items
+      - next_cursor
+      description: 'Пустой результат: items=[]. Конец списка: next_cursor=null.'
+    ReportsPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Report'
+        next_cursor:
+          anyOf:
+          - type: string
+            minLength: 1
+          - type: 'null'
+      required:
+      - items
+      - next_cursor
+      description: 'Пустой результат: items=[]. Конец списка: next_cursor=null.'
+    WebYandexLoginRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        access_token:
+          type: string
+          description: OAuth-токен, полученный официальным веб-SDK Яндекса с response_type=token. Не собственный
+            токен Листай и не JWT. Пользователь и OAuth client_id проверяются сервером.
+          minLength: 1
+          maxLength: 8192
+          writeOnly: true
+      required:
+      - access_token
+    WebCsrfResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        csrf_token:
+          type: string
+          minLength: 32
+          maxLength: 2048
+        expires_in:
+          type: integer
+          minimum: 1
+          description: Оставшийся срок CSRF-токена в секундах. Начальная настройка — 600 секунд.
+      required:
+      - csrf_token
+      - expires_in
+      description: CSRF-токен доступен JavaScript, но не является учётными данными. Хранить в памяти; передавать
+        в X-CSRF-Token.
+      examples:
+      - csrf_token: csrf_example_0123456789abcdefghijklmnopqrstuvwxyz
+        expires_in: 600
+    WebSession:
+      type: object
+      additionalProperties: false
+      properties:
+        user:
+          $ref: '#/components/schemas/User'
+        csrf_token:
+          type: string
+          minLength: 32
+          maxLength: 2048
+        csrf_expires_in:
+          type: integer
+          minimum: 1
+        expires_in:
+          type: integer
+          minimum: 1
+          description: Срок нового access-cookie в секундах.
+        refresh_expires_in:
+          type: integer
+          minimum: 1
+          description: Срок нового refresh-cookie в секундах.
+      required:
+      - user
+      - csrf_token
+      - csrf_expires_in
+      - expires_in
+      - refresh_expires_in
+      description: Данные веб-сессии без access_token и refresh_token. Учётные токены передаются только в HttpOnly-cookie.
+        CSRF-токен привязан к серверной сессии; ротация refresh не инвалидирует другие CSRF-токены этой сессии до
+        их истечения.
+      examples:
+      - user:
+          id: 44444444-4444-4444-8444-444444444444
+          display_name: Читатель
+          role: user
+        csrf_token: csrf_example_0123456789abcdefghijklmnopqrstuvwxyz
+        csrf_expires_in: 600
+        expires_in: 900
+        refresh_expires_in: 2592000

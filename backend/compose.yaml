@@ -1,0 +1,123 @@
+name: listai
+
+x-api: &api
+  image: listai-api:local
+  build:
+    context: ..
+    dockerfile: backend/Dockerfile
+  env_file: .env
+  environment:
+    DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-listai}:${POSTGRES_PASSWORD:-listai-local}@postgres:5432/${POSTGRES_DB:-listai}
+    REDIS_URL: redis://redis:6379/0
+    MINIO_ENDPOINT: minio:9000
+    MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-local-listai}
+    MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-local-development-only}
+  networks: [internal]
+
+services:
+  postgres:
+    image: postgres:17.12-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-listai}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-listai-local}
+      POSTGRES_DB: ${POSTGRES_DB:-listai}
+    volumes: [postgres_data:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    networks: [internal]
+
+  redis:
+    image: redis:7.4.12-alpine
+    command: [redis-server, --save, '', --appendonly, 'no']
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    networks: [internal]
+
+  minio:
+    image: listai-minio:RELEASE.2025-10-15T17-29-55Z
+    build:
+      context: .
+      dockerfile: Dockerfile.minio
+    command: [server, /data, --console-address, ':9001']
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-local-listai}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-local-development-only}
+    volumes: [minio_data:/data]
+    healthcheck:
+      test: [CMD, wget, -q, --spider, http://localhost:9000/minio/health/live]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    networks: [internal]
+
+  migrate:
+    <<: *api
+    command: [alembic, upgrade, head]
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  api:
+    <<: *api
+    networks: [internal, egress]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-listai}:${POSTGRES_PASSWORD:-listai-local}@postgres:5432/${POSTGRES_DB:-listai}
+      REDIS_URL: redis://redis:6379/0
+      MINIO_ENDPOINT: minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-local-listai}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-local-development-only}
+      FORWARDED_ALLOW_IPS: 172.29.237.10
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+      minio: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+
+  caddy:
+    image: listai-web:local
+    build:
+      context: ..
+      dockerfile: frontend/Dockerfile
+      args:
+        VITE_YANDEX_CLIENT_ID: ${VITE_YANDEX_CLIENT_ID:-}
+        VITE_WEB_ORIGIN: ${WEB_ORIGIN:-https://listai-dev.duckdns.org}
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-http://localhost}
+    ports: ['127.0.0.1:${HTTP_PORT:-8080}:80', '127.0.0.1:${HTTPS_PORT:-8443}:443']
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      api: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, wget, -q, --spider, http://127.0.0.1:2019/config/]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks:
+      internal:
+        ipv4_address: 172.29.237.10
+      edge: {}
+
+networks:
+  internal:
+    internal: true
+    ipam:
+      config: [{subnet: 172.29.237.0/24}]
+  edge: {}
+  egress: {}
+volumes:
+  postgres_data:
+  minio_data:
+  caddy_data:
+  caddy_config:

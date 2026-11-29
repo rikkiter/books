@@ -1,0 +1,4 @@
+# Requires Docker Compose >=2.24.4. SITE_ADDRESS must be the real domain.
+services:
+  caddy:
+    ports: !override ['80:80', '443:443', '443:443/udp']
