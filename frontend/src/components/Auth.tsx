@@ -10,7 +10,7 @@ import {
 } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { ApiError, getCsrf, loadSession, loginWithYandex, sessionStore } from '../api/client'
-import { clientId, initYandex, webOrigin } from '../api/yandex'
+import { clientId, initYandex, resetYandex, webOrigin, yandexAuthError } from '../api/yandex'
 import { Button, ErrorNotice, Modal, Notice } from './UI'
 
 const LoginContext = createContext<() => void>(() => {})
@@ -36,14 +36,17 @@ function YandexLogin() {
   useEffect(() => {
     if (unavailable) return
     let active = true
+    let phase: 'connect' | 'authorize' = 'connect'
+    const controller = new AbortController()
     const container = document.getElementById('yandex-signin')
     container?.replaceChildren()
     void getCsrf()
-      .then(() => initYandex('yandex-signin'))
+      .then(() => {
+        if (active) return initYandex('yandex-signin', controller.signal)
+      })
       .then(async (result) => {
-        if (!active) return
-        if (result.status !== 'ok' || typeof result.handler !== 'function')
-          throw new Error('Яндекс ID сейчас недоступен.')
+        if (!active || !result) return
+        phase = 'authorize'
         setBusy(false)
         const data = await result.handler()
         if (!active) return
@@ -53,11 +56,8 @@ function YandexLogin() {
       })
       .catch((cause: unknown) => {
         if (active) {
-          setError(
-            cause instanceof ApiError
-              ? cause
-              : new Error('Вход не завершён. Можно попробовать ещё раз.'),
-          )
+          resetYandex()
+          setError(cause instanceof ApiError ? cause : yandexAuthError(cause, phase))
           if (cause instanceof ApiError) setWait(cause.retryAfter)
           container?.replaceChildren()
           setBusy(false)
@@ -65,6 +65,8 @@ function YandexLogin() {
       })
     return () => {
       active = false
+      controller.abort()
+      resetYandex()
       container?.replaceChildren()
     }
   }, [attempt, unavailable])

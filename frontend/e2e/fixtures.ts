@@ -69,7 +69,11 @@ export async function mockApi(context: BrowserContext, state: MockState) {
   // Only the test harness redirects a reserved .test origin to the local Vite server.
   await context.route('https://listai.test/**', async (route) => {
     const url = route.request().url().replace('https://listai.test', 'http://127.0.0.1:4173')
-    const response = await route.fetch({ url })
+    // Firefox preserves the original Host when route.fetch changes the URL.
+    const response = await route.fetch({
+      url,
+      headers: { ...route.request().headers(), host: new URL(url).host },
+    })
     await route.fulfill({ response })
   })
   await context.route('https://yastatic.net/**', async (route) =>

@@ -2,7 +2,11 @@ export const webOrigin = import.meta.env.VITE_WEB_ORIGIN || 'https://listai-dev.
 export const clientId = import.meta.env.VITE_YANDEX_CLIENT_ID || ''
 export const redirectUri = `${webOrigin}/auth/yandex/token`
 
-type SuggestResult = { status: string; handler: () => Promise<{ access_token: string }> }
+type SuggestResult = {
+  status: string
+  code?: string
+  handler?: () => Promise<{ access_token: string }>
+}
 declare global {
   interface Window {
     YaAuthSuggest?: {
@@ -16,55 +20,158 @@ declare global {
   }
 }
 
-const flights = new Map<string, Promise<void>>()
+const suggestScript =
+  'https://yastatic.net/s3/passport-sdk/autofill/v1/sdk-suggest-with-polyfills-latest.js'
+const sdkTimeout = 15000
+type ScriptFlight = { promise: Promise<void>; cancel: () => void }
+const flights = new Map<string, ScriptFlight>()
+
+export class YandexAuthError extends Error {}
+
+export function yandexAuthError(cause: unknown, phase: 'connect' | 'authorize'): Error {
+  if (cause instanceof YandexAuthError) return cause
+  const code =
+    typeof cause === 'string'
+      ? cause
+      : cause && typeof cause === 'object' && 'code' in cause
+        ? cause.code
+        : undefined
+  const securityError =
+    cause && typeof cause === 'object' && 'name' in cause && cause.name === 'SecurityError'
+  if (securityError || code === 'no_cookie')
+    return new YandexAuthError(
+      'Яндекс ID не получил доступ к cookie. Проверьте настройки защиты этого сайта в браузере и попробуйте снова.',
+    )
+  if (code === 'bad_origin')
+    return new YandexAuthError(
+      'Этот адрес сайта не разрешён в настройках Яндекс ID. Сообщите администратору.',
+    )
+  if (code === 'close_widget')
+    return new YandexAuthError('Окно входа закрыто. Можно попробовать снова.')
+  return new YandexAuthError(
+    phase === 'connect'
+      ? 'Не удалось подключиться к Яндекс ID. Проверьте соединение и блокировку ресурсов Яндекса для этого сайта, затем попробуйте снова.'
+      : 'Вход через Яндекс не завершён. Можно попробовать снова.',
+  )
+}
+
 export function loadScript(src: string) {
   let flight = flights.get(src)
   if (!flight) {
-    flight = new Promise<void>((resolve, reject) => {
-      const script = document.createElement('script')
-      script.src = src
-      script.async = true
-      script.referrerPolicy = 'no-referrer'
-      const timer = window.setTimeout(() => {
-        script.remove()
-        reject(new Error('Яндекс ID не отвечает. Попробуйте ещё раз.'))
-      }, 15000)
-      script.onload = () => {
+    const script = document.createElement('script')
+    script.src = src
+    script.async = true
+    script.referrerPolicy = 'no-referrer'
+    let cancel = () => {}
+    const promise = new Promise<void>((resolve, reject) => {
+      const cleanup = () => {
         clearTimeout(timer)
+        script.onload = null
+        script.onerror = null
+      }
+      const fail = (error: Error) => {
+        cleanup()
+        script.remove()
+        reject(error)
+      }
+      const timer = window.setTimeout(() => {
+        fail(new YandexAuthError('Яндекс ID не отвечает. Попробуйте ещё раз.'))
+      }, sdkTimeout)
+      cancel = () => {
+        fail(new DOMException('Loading cancelled', 'AbortError'))
+      }
+      script.onload = () => {
+        cleanup()
         resolve()
       }
       script.onerror = () => {
-        clearTimeout(timer)
-        script.remove()
-        reject(new Error('Не удалось загрузить Яндекс ID.'))
+        fail(
+          new YandexAuthError(
+            'Не удалось загрузить Яндекс ID. Проверьте соединение и блокировку ресурсов Яндекса для этого сайта.',
+          ),
+        )
       }
       document.head.append(script)
     }).catch((error) => {
-      flights.delete(src)
+      // An old cancelled load must not evict a newer retry for the same URL.
+      if (flights.get(src) === flight) flights.delete(src)
       throw error
     })
+    flight = { promise, cancel }
     flights.set(src, flight)
   }
-  return flight
+  return flight.promise
 }
 
-export async function initYandex(parentId: string) {
+export function resetYandex() {
+  const flight = flights.get(suggestScript)
+  flights.delete(suggestScript)
+  flight?.cancel()
+  // The bootstrap can load successfully yet retain a rejected internal /version
+  // request. Both it and the dynamically loaded client need a fresh execution.
+  document.querySelectorAll<HTMLScriptElement>('script[src]').forEach((script) => {
+    const url = new URL(script.src)
+    if (
+      script.src === suggestScript ||
+      (url.origin === 'https://yastatic.net' &&
+        url.pathname.startsWith('/s3/passport-static/autofill/') &&
+        url.pathname.endsWith('/client/suggest.js'))
+    )
+      script.remove()
+  })
+  delete window.YaAuthSuggest
+}
+
+function waitForInit<T>(result: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', abort)
+    }
+    const abort = () => {
+      cleanup()
+      reject(new DOMException('Login cancelled', 'AbortError'))
+    }
+    const timer = window.setTimeout(() => {
+      cleanup()
+      reject(new YandexAuthError('Яндекс ID не отвечает. Попробуйте ещё раз.'))
+    }, sdkTimeout)
+    signal.addEventListener('abort', abort, { once: true })
+    if (signal.aborted) abort()
+    result.then(
+      (value) => {
+        cleanup()
+        resolve(value)
+      },
+      (error: unknown) => {
+        cleanup()
+        reject(error)
+      },
+    )
+  })
+}
+
+export async function initYandex(parentId: string, signal: AbortSignal) {
   if (!clientId || window.location.origin !== webOrigin || !webOrigin.startsWith('https://'))
-    throw new Error('Вход через Яндекс пока не настроен для этого адреса.')
-  await loadScript(
-    'https://yastatic.net/s3/passport-sdk/autofill/v1/sdk-suggest-with-polyfills-latest.js',
+    throw new YandexAuthError('Вход через Яндекс пока не настроен для этого адреса.')
+  await loadScript(suggestScript)
+  signal.throwIfAborted()
+  if (!window.YaAuthSuggest) throw new YandexAuthError('Не удалось загрузить Яндекс ID.')
+  const result = await waitForInit(
+    window.YaAuthSuggest.init(
+      { client_id: clientId, response_type: 'token', redirect_uri: redirectUri },
+      webOrigin,
+      {
+        view: 'button',
+        parentId,
+        buttonView: 'main',
+        buttonTheme: 'light',
+        buttonSize: 'm',
+        buttonBorderRadius: 14,
+      },
+    ),
+    signal,
   )
-  if (!window.YaAuthSuggest) throw new Error('Не удалось загрузить Яндекс ID.')
-  return window.YaAuthSuggest.init(
-    { client_id: clientId, response_type: 'token', redirect_uri: redirectUri },
-    webOrigin,
-    {
-      view: 'button',
-      parentId,
-      buttonView: 'main',
-      buttonTheme: 'light',
-      buttonSize: 'm',
-      buttonBorderRadius: 14,
-    },
-  )
+  if (result.status !== 'ok' || typeof result.handler !== 'function') throw result
+  return { handler: result.handler }
 }
