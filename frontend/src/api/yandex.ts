@@ -28,14 +28,24 @@ const flights = new Map<string, ScriptFlight>()
 
 export class YandexAuthError extends Error {}
 
+function sdkErrorCode(cause: unknown): unknown {
+  if (typeof cause === 'string') return cause
+  return cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined
+}
+
+export function yandexCancelled(cause: unknown): boolean {
+  const code = sdkErrorCode(cause)
+  return (
+    code === 'close_widget' ||
+    code === 'denied' ||
+    code === 'access_denied' ||
+    !!(cause && typeof cause === 'object' && 'name' in cause && cause.name === 'AbortError')
+  )
+}
+
 export function yandexAuthError(cause: unknown, phase: 'connect' | 'authorize'): Error {
   if (cause instanceof YandexAuthError) return cause
-  const code =
-    typeof cause === 'string'
-      ? cause
-      : cause && typeof cause === 'object' && 'code' in cause
-        ? cause.code
-        : undefined
+  const code = sdkErrorCode(cause)
   const securityError =
     cause && typeof cause === 'object' && 'name' in cause && cause.name === 'SecurityError'
   if (securityError || code === 'no_cookie')

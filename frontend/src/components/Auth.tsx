@@ -10,7 +10,14 @@ import {
 } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { ApiError, getCsrf, loadSession, loginWithYandex, sessionStore } from '../api/client'
-import { clientId, initYandex, resetYandex, webOrigin, yandexAuthError } from '../api/yandex'
+import {
+  clientId,
+  initYandex,
+  resetYandex,
+  webOrigin,
+  yandexAuthError,
+  yandexCancelled,
+} from '../api/yandex'
 import { Button, ErrorNotice, Modal, Notice } from './UI'
 import { OAuthLogin } from './OAuthLogin'
 
@@ -27,6 +34,7 @@ function YandexLogin() {
   const [attempt, setAttempt] = useState(0)
   const [busy, setBusy] = useState(true)
   const [wait, setWait] = useState(0)
+  const [fallback, setFallback] = useState(false)
   useEffect(() => {
     if (!wait) return
     const timer = window.setTimeout(() => setWait((value) => Math.max(0, value - 1)), 1000)
@@ -59,6 +67,9 @@ function YandexLogin() {
         if (active) {
           resetYandex()
           setError(cause instanceof ApiError ? cause : yandexAuthError(cause, phase))
+          setFallback(
+            !(cause instanceof ApiError) && (phase === 'connect' || !yandexCancelled(cause)),
+          )
           if (cause instanceof ApiError) setWait(cause.retryAfter)
           container?.replaceChildren()
           setBusy(false)
@@ -73,10 +84,13 @@ function YandexLogin() {
   }, [attempt, unavailable])
   if (unavailable)
     return (
-      <Notice>
-        Кнопка Яндекс ID для этого адреса не настроена. Точки и книги можно смотреть без входа.
-        Заполненная форма останется на месте.
-      </Notice>
+      <>
+        <Notice>
+          Кнопка Яндекс ID для этого адреса не настроена. Точки и книги можно смотреть без входа.
+          Заполненная форма останется на месте.
+        </Notice>
+        <OAuthLogin />
+      </>
     )
   return (
     <>
@@ -89,12 +103,14 @@ function YandexLogin() {
           onClick={() => {
             setBusy(true)
             setError(null)
+            setFallback(false)
             setAttempt((value) => value + 1)
           }}
         >
           {wait ? `Повторить через ${wait} с` : 'Попробовать снова'}
         </Button>
       )}
+      {fallback && <OAuthLogin />}
     </>
   )
 }
@@ -127,7 +143,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         <Modal title="Рады видеть вас" onClose={close}>
           <p>Войдите, чтобы делиться книгами и помогать нам проверять полки.</p>
           <YandexLogin />
-          <OAuthLogin />
           <Button variant="quiet" onClick={close}>
             Продолжить просмотр
           </Button>

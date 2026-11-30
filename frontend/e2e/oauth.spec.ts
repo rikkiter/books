@@ -1,6 +1,11 @@
 import type { BrowserContext } from '@playwright/test'
 import { test, expect, pointId, type MockState } from './fixtures'
 
+test.beforeEach(async ({ context, state }) => {
+  void state
+  await context.route('https://yastatic.net/**', (route) => route.abort('blockedbyclient'))
+})
+
 async function oauthProvider(context: BrowserContext, state: MockState, coop = false) {
   let starts = 0
   await context.route('**/api/v1/auth/web/oauth/start', async (route) => {
@@ -45,7 +50,6 @@ test('SDK blocked: OAuth popup logs in and preserves form, point and photo', asy
   state,
 }) => {
   await oauthProvider(context, state)
-  await context.route('https://yastatic.net/**', (route) => route.abort('blockedbyclient'))
   const autofill: string[] = []
   context.on('request', (request) => {
     if (new URL(request.url()).hostname === 'autofill.yandex.ru') autofill.push(request.url())
@@ -88,7 +92,9 @@ test('cancelled OAuth shows a safe error and permits a fresh attempt', async ({
   const firstPopup = page.waitForEvent('popup')
   await page.getByRole('button', { name: 'Войти на странице Яндекса' }).click()
   await (await firstPopup).getByRole('link', { name: 'Отменить вход' }).click()
-  await expect(page.getByRole('alert')).toContainText('Вход через Яндекс отменён')
+  await expect(
+    page.getByRole('alert').filter({ hasText: 'Вход через Яндекс отменён' }),
+  ).toBeVisible()
   expect(state.role).toBe('guest')
   const retryPopup = page.waitForEvent('popup')
   await page.getByRole('button', { name: 'Войти на странице Яндекса' }).click()
@@ -132,7 +138,9 @@ test('blocked popup is explained and a forged completion cannot authorize', asyn
     window.open = () => null
   })
   await page.getByRole('button', { name: 'Войти на странице Яндекса' }).click()
-  await expect(page.getByRole('alert')).toContainText('Разрешите открытие окна входа')
+  await expect(
+    page.getByRole('alert').filter({ hasText: 'Разрешите открытие окна входа' }),
+  ).toBeVisible()
   await page.evaluate(() =>
     window.postMessage(
       { type: 'listai-oauth', result: 'success', attempt: '0'.repeat(64) },

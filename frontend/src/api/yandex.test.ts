@@ -112,6 +112,18 @@ describe('Yandex SDK connection', () => {
 })
 
 describe('safe SDK error messages', () => {
+  it('distinguishes user cancellation from technical SDK failures', () => {
+    for (const cause of [
+      { code: 'close_widget' },
+      { code: 'denied' },
+      'access_denied',
+      new DOMException('cancelled', 'AbortError'),
+    ])
+      expect(sdk.yandexCancelled(cause)).toBe(true)
+    for (const cause of [{ code: 'not_available' }, { code: 'no_cookie' }, new Error('timeout')])
+      expect(sdk.yandexCancelled(cause)).toBe(false)
+  })
+
   it('distinguishes connection, cookie, origin and user cancellation errors', () => {
     expect(sdk.yandexAuthError({ code: 'not_available' }, 'connect').message).toContain(
       'Не удалось подключиться',
